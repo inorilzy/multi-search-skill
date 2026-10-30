@@ -13,13 +13,16 @@ export async function mountCookies(root, api, { number = '07' } = {}) {
   const doc = root.ownerDocument;
   root.innerHTML = `<section class="heading"><p class="eyebrow">${number} / COOKIES</p><h1 tabindex="-1">Cookie 托管。</h1>
       <p>把 Twitter / X 的明文 Cookie 文件导入为当前系统用户加密托管的凭据；抓取时不再读取旧文件。</p></section>
-    <section class="panel"><div class="section-title"><h2>Twitter / X Cookie</h2><span class="eyebrow">DPAPI / SQLITE</span></div>
-    <p class="status-text" data-cookie-status role="status" aria-live="polite">正在读取托管状态…</p>
-    <p class="note">文件兼容模式（file）从原文件读取明文 Cookie，其他可访问该文件的程序也可能读取。加密托管（managed）仅适用于 Windows 当前用户的 DPAPI；不会自动切换模式或回退到旧文件。</p>
-    <label>待导入的 Cookie 文件路径<input data-cookie-path type="text" autocomplete="off" spellcheck="false" placeholder="例如 D:/secure/twitter-cookies.json"></label>
-    <div class="run-controls"><button type="button" data-cookie-import disabled>导入加密托管</button><button type="button" data-cookie-delete disabled>删除托管 Cookie</button><button type="button" data-cookie-refresh>刷新状态</button></div>
-    <p class="note">导入不会修改或删除原文件。请自行妥善处理原文件及其他明文副本；本页不读取或显示 Cookie 内容。删除后保持 managed 模式且不可用，不会使用旧文件。</p>
-    <p class="error-message" data-cookie-error role="alert"></p><div data-cookie-confirm></div></section>`;
+    <section class="panel ms-form"><div class="section-title"><div><h2>Twitter / X Cookie</h2><p class="section-sub">当前托管状态</p></div><span class="eyebrow">DPAPI / SQLITE</span></div>
+    <div class="cookie-status-card" data-cookie-card><span class="cookie-status-dot" aria-hidden="true"></span>
+      <p class="status-text" data-cookie-status role="status" aria-live="polite">正在读取托管状态…</p>
+      <button type="button" data-cookie-refresh>刷新状态</button></div>
+    <div class="mode-compare"><div class="mode-card"><strong>文件兼容（file）</strong><p>从原文件读取明文 Cookie，其他可访问该文件的程序也可能读取。</p></div>
+      <div class="mode-card"><strong>加密托管（managed）</strong><p>仅适用于 Windows 当前用户的 DPAPI；不会自动切换模式或回退到旧文件。</p></div></div>
+    <label class="field"><span>待导入的 Cookie 文件路径</span><input data-cookie-path type="text" autocomplete="off" spellcheck="false" placeholder="例如 D:/secure/twitter-cookies.json"></label>
+    <div class="run-controls form-actions"><button type="button" class="primary" data-cookie-import disabled>导入加密托管</button><button type="button" class="danger-outline" data-cookie-delete disabled>删除托管 Cookie</button></div>
+    <p class="error-message" data-cookie-error role="alert"></p><div data-cookie-confirm></div>
+    <p class="note">导入不会修改或删除原文件。请自行妥善处理原文件及其他明文副本；本页不读取或显示 Cookie 内容。删除后保持 managed 模式且不可用，不会使用旧文件。</p></section>`;
   const q = selector => /** @type {any} */ (root.querySelector(selector));
   let disposed = false;
   let busy = false;
@@ -43,6 +46,8 @@ export async function mountCookies(root, api, { number = '07' } = {}) {
     if (disposed) return;
     status = view;
     const mode = MODE_TEXT[view.mode] || String(view.mode);
+    const card = q('[data-cookie-card]');
+    card.dataset.state = !view.supported ? 'unsupported' : view.present ? 'ready' : 'empty';
     q('[data-cookie-status]').textContent = `${mode} · ${view.present ? '已有托管 Cookie' : '没有托管 Cookie'}`
       + (view.supported ? '' : '。当前平台不支持加密托管：加密托管仅支持 Windows 当前用户 DPAPI；可显式使用文件兼容模式（file）。');
   }
@@ -57,6 +62,7 @@ export async function mountCookies(root, api, { number = '07' } = {}) {
       if (!disposed) {
         // Fail closed: an unreadable status never selects a mode on its own.
         status = null;
+        q('[data-cookie-card]').dataset.state = 'error';
         q('[data-cookie-status]').textContent = '托管状态未知，不会自动切换模式。';
         showError(q('[data-cookie-error]'), error, '无法读取 Cookie 托管状态，请重试。');
       }
