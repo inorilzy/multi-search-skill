@@ -5,11 +5,12 @@ use crate::RuntimeEnvironment;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::{io::Read, path::{Path, PathBuf}};
+use std::{collections::BTreeMap, io::Read, path::{Path, PathBuf}};
 
 pub(crate) const FILE_NAME: &str = "twitter-cookies.json";
 const SETTINGS_KEY: &str = "twitter_cookies_path";
 const LIMIT: usize = 65_536;
+const INVALID_COOKIE_MESSAGE: &str = "Cookie 内容无效：需要 auth_token 与 ct0，且每个值都是有限长度的字符串";
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -25,16 +26,79 @@ pub struct CookieStatus {
     pub configured_path: Option<String>,
 }
 
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 128 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+fn valid_value(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control)
+}
+
 pub(crate) fn valid(value: &Value) -> bool {
     let Some(map) = value.as_object() else { return false };
     !map.is_empty() && map.len() <= 128
         && ["auth_token", "ct0"].iter().all(|name| map.get(*name).and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty()))
-        && map.iter().all(|(name, value)| {
-            !name.is_empty() && name.len() <= 128
-                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                && value.as_str().is_some_and(|v| !v.is_empty() && v.len() <= 4096 && !v.chars().any(char::is_control))
-        })
+        && map.iter().all(|(name, value)| valid_name(name) && value.as_str().is_some_and(valid_value))
         && serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= LIMIT)
+}
+
+fn domain_priority(domain: &str) -> Option<u8> {
+    if domain.is_empty() {
+        return Some(1);
+    }
+    let normalized = domain.trim_start_matches('.').to_ascii_lowercase();
+    if normalized == "x.com" || normalized.ends_with(".x.com") {
+        Some(2)
+    } else if normalized == "twitter.com" || normalized.ends_with(".twitter.com") {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+fn normalize_list(items: Vec<Value>) -> Result<Value, String> {
+    let mut selected: BTreeMap<String, (u8, String)> = BTreeMap::new();
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            return Err(INVALID_COOKIE_MESSAGE.into());
+        };
+        let Some(name) = obj.get("name").and_then(Value::as_str) else {
+            return Err(INVALID_COOKIE_MESSAGE.into());
+        };
+        let Some(value) = obj.get("value").and_then(Value::as_str) else {
+            return Err(INVALID_COOKIE_MESSAGE.into());
+        };
+        let domain = match obj.get("domain") {
+            None => "",
+            Some(v) => v.as_str().ok_or_else(|| INVALID_COOKIE_MESSAGE.to_string())?,
+        };
+        let Some(priority) = domain_priority(domain) else {
+            continue;
+        };
+        let critical = matches!(name, "auth_token" | "ct0");
+        if !critical && (!valid_name(name) || !valid_value(value)) {
+            continue;
+        }
+        if selected.get(name).is_none_or(|(existing, _)| priority >= *existing) {
+            selected.insert(name.to_string(), (priority, value.to_string()));
+        }
+    }
+    let map = selected.into_iter().map(|(name, (_, value))| (name, Value::String(value))).collect();
+    Ok(Value::Object(map))
+}
+
+fn normalize(value: Value) -> Result<Value, String> {
+    let unwrapped = match value {
+        Value::Object(mut map) if !map.contains_key("auth_token") => {
+            map.remove("cookies").unwrap_or(Value::Object(map))
+        }
+        other => other,
+    };
+    match unwrapped {
+        Value::Object(_) => Ok(unwrapped),
+        Value::Array(items) => normalize_list(items),
+        _ => Err(INVALID_COOKIE_MESSAGE.into()),
+    }
 }
 
 /// `~/.multi-search/twitter-cookies.json` for this environment.
@@ -101,7 +165,8 @@ fn read_source(path: &Path) -> Result<Value, String> {
     if bytes.len() > LIMIT { return Err("Cookie JSON 超过 64 KiB".into()); }
     let text = std::str::from_utf8(&bytes).map_err(|_| "Cookie 文件必须是 UTF-8 JSON")?.trim_start_matches('\u{feff}');
     let value: Value = serde_json::from_str(text).map_err(|_| "Cookie 文件不是有效的 JSON")?;
-    if !valid(&value) { return Err("Cookie 内容无效：需要 auth_token 与 ct0，且每个值都是有限长度的字符串".into()); }
+    let value = normalize(value)?;
+    if !valid(&value) { return Err(INVALID_COOKIE_MESSAGE.into()); }
     Ok(value)
 }
 
