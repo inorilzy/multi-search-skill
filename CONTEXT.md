@@ -14,7 +14,7 @@
 
 **来源引用（Source reference）**：一次搜索响应中某个来源的短期身份，用于后续获取和阅读内容。它不同于该来源的永久身份。
 
-**插件（Provider plugin）**：一个服务商的声明单元，统一给出 id、展示名、Key 提供者、负责的搜索源与抓取通道、登录方式和余额查询能力。插件 id 与 Key 文件的条目名一致；内置插件固定随程序加载，不支持第三方或外部插件。搜索源和抓取通道都由插件声明生成，同一服务商的不同能力归入同一个插件。
+**插件（Provider plugin）**：一个服务商的声明单元，统一给出 id、展示名、Key 提供者、负责的搜索源与抓取通道、登录方式和余额查询能力，也可声明按 URL 优先接管详情抓取的平台抓取器。插件 id 与 Key 文件的条目名一致；内置插件固定随程序加载，不支持第三方或外部插件。搜索源、抓取通道与平台抓取器都由插件声明生成，同一服务商的不同能力归入同一个插件。
 
 **余额（Balance report）**：某个服务商某个凭据的额度报告。状态区分正常、不支持、需要凭据和查询失败；数值按 Key、团队或账户三个作用域之一给出，并带单位、重置时间和查询时间。未知数值留空而不是填 0；一家服务商查询失败不影响其他服务商。成功结果按插件声明的时长缓存，刷新可跳过缓存。
 
@@ -32,7 +32,7 @@
 
 ## 抓取
 
-**抓取链（Scrape chain）**：通用网页抓取依次尝试的通道顺序，保存在设置的 `scrape_backends` 中。通道是「服务 + 用法」：Jina 和 Firecrawl 各有 Key 通道和匿名通道（`jina_key`、`jina_anon`、`firecrawl_key`、`firecrawl_anon`），Exa、Tavily 只有 Key 通道；出厂顺序先用 Jina Key。旧的 `jina`、`firecrawl` 仍按原行为生效。前一个通道失败才尝试下一个，最后一个也失败时返回错误；没有可用 key 的 Key 通道在运行时跳过。每个通道的一次调用最多等 `scrape_backend_timeout` 秒（默认 10），超时即换下一个。Twitter/X 按域名固定使用专用抓取器，不受抓取链影响。单次 `fetch --backend` 只覆盖本次调用，不改写设置。
+**抓取链（Scrape chain）**：通用网页抓取依次尝试的通道顺序，保存在设置的 `scrape_backends` 中。通道是「服务 + 用法」：Jina 和 Firecrawl 各有 Key 通道和匿名通道（`jina_key`、`jina_anon`、`firecrawl_key`、`firecrawl_anon`），Exa、Tavily 只有 Key 通道；出厂顺序先用 Jina Key。旧的 `jina`、`firecrawl` 仍按原行为生效。前一个通道失败才尝试下一个，最后一个也失败时返回错误；没有可用 key 的 Key 通道在运行时跳过。每个通道的一次调用最多等 `scrape_backend_timeout` 秒（默认 10），超时即换下一个。插件声明的平台抓取器（目前只有 Twitter/X）按 URL 优先接管，不受抓取链影响。单次 `fetch --backend` 只覆盖本次调用，不改写设置。
 
 **站点抓取记忆（Site memory）**：按站点键记录各抓取后端的成功、失败、冷却和手动偏好。手动固定的后端排到该站点最前，失败冷却只让该后端靠后；只有目标网站自身的失败（被拦截、目标超时、目标 4xx/5xx）会写入冷却，抓取服务自己的鉴权失败和整批时限耗尽只计统计，内容很短但抓取成功的页面计为成功。它在抓取链的顺序上做调整，不按历史成功率自动重排。可按单个站点或全部站点重置；按网址操作时会先规整成同一个站点键。
 
@@ -73,6 +73,6 @@ Unix 上还要求产物与 `runtime/bin/*` 保持可执行位，权限被改动�
 
 **Key 文件（Keys file）**：桌面端与 CLI 共用的搜索 Key 存储，所有平台都是 `~/.multi-search/keys.json` 这一个明文 JSON 文件（Unix 上 0600，仅当前用户可读写）。Key 来源优先级是环境变量（`env`）> Key 文件（`keys_file`）。写入方（桌面端编辑器、Jina 软删除、System One 密钥）都原子替换、只改动自己的条目并保留其余内容；文件无法解析时视为错误，不会被覆盖。旧的 `~/.search-keys.json` 只在新文件不存在时被复制一次，旧文件不修改也不删除；早期 Windows 版本写在 `config.sqlite` 中的 DPAPI 加密条目不再读取。
 
-**Twitter Cookie 导入（Twitter cookie import）**：Twitter/X 的 Cookie 只有文件模式，按 `TWITTER_COOKIES_PATH` > 设置中的 `twitter_cookies_path` > Key 文件的 `twitter` 条目读取。桌面端“Cookie 导入”把选定的 Cookie JSON 校验后复制到 `~/.multi-search/twitter-cookies.json`（0600）并写入 `twitter_cookies_path`；删除只移除这份副本。旧设置中的 `twitter_cookies_mode` 被忽略。协议见 [Cookie 协议](desktop/src-tauri/COOKIE-PROTOCOL.md)。
+**Twitter Cookie 导入（Twitter cookie import）**：Twitter/X 的 Cookie 只有文件模式，按 `TWITTER_COOKIES_PATH` > 设置中的 `twitter_cookies_path` > Key 文件的 `twitter` 条目读取。Cookie JSON 支持 `{name: value}` 对象、浏览器插件导出的 Cookie 列表（及顶层无 `auth_token` 时的 `{"cookies": ...}` 包装）；列表只保留 `x.com` / `twitter.com` 域条目（同名时 `x.com` 优先）并规整为 `{name: value}` 对象。桌面端“Cookie 导入”把选定的 Cookie JSON 校验并规整为 `{name: value}` 对象后写入 `~/.multi-search/twitter-cookies.json`（0600），同时写入 `twitter_cookies_path`；删除只移除这份副本。旧设置中的 `twitter_cookies_mode` 被忽略。协议见 [Cookie 协议](desktop/src-tauri/COOKIE-PROTOCOL.md)。
 
 **受管 Skill（Managed Skill）**：桌面端安装到 `.claude/skills/multi-search` 的 Skill。仓库 `skills/multi-search/` 是唯一权威来源，桌面二进制在编译期原样打包其全部 5 个文件；`skill_version` 是打包内容的哈希，内容变化即提示更新。安装、更新和移除只触碰本工具写入并记录在 marker 中的文件。
