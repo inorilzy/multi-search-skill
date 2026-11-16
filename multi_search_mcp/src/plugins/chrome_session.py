@@ -26,9 +26,12 @@ _COOKIE_LIMIT = 64 * 1024
 _POLL_INTERVAL = 0.4
 _IO_INTERVAL = 0.1
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_X_HOME = "https://x.com/home"
+_X_COOKIES = "https://x.com/"
+_X_REQUIRED = ("auth_token", "ct0")
 _TOKEN_CHARS = frozenset("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 _ERRORS = {
-    "provider": "仅支持 Brave 和 Exa 的 Chrome 登录。",
+    "provider": "仅支持 Brave、Exa 和 X 的 Chrome 登录。",
     "port": "Chrome 连接端口必须是 1024 至 65535 的整数。",
     "timeout_value": "Chrome 登录等待时间必须是有限的正数。",
     "unavailable": "无法连接 Chrome。请在 chrome://inspect/#remote-debugging 启用远程调试共享，并确认连接端口。",
@@ -317,8 +320,10 @@ def _capture_cookies(cookies, provider: str, urls: tuple[str, ...]) -> dict[str,
         raise ChromeSessionError()
     targets = [urllib.parse.urlsplit(url) for url in urls]
     host = targets[0].hostname
-    domains = ({host, "search.brave.com", "brave.com"} if provider == "brave" else {host, "exa.ai"})
+    domains = ({host, "search.brave.com", "brave.com"} if provider == "brave" else
+               {host, "exa.ai"} if provider == "exa" else {host})
     accepted: dict[str, str] = {}
+    expiry: dict[str, float] = {}
     now = time.time()
     for cookie in cookies:
         if not isinstance(cookie, dict):
@@ -344,10 +349,14 @@ def _capture_cookies(cookies, provider: str, urls: tuple[str, ...]) -> dict[str,
         if type(session) is not bool or session != (expires == -1):
             raise ChromeSessionError("cookies")
         name, value = cookie.get("name"), cookie.get("value")
+        octets = value
+        if provider == "twitter" and isinstance(value, str) and len(value) >= 2 and value[0] == value[-1] == '"':
+            # RFC 6265 allows one DQUOTE pair; X sets personalization_id that way.
+            octets = value[1:-1]
         if (not isinstance(name, str) or not name or any(ch not in _TOKEN_CHARS for ch in name)
                 or not isinstance(value, str)
                 or any(not (ord(ch) == 33 or 35 <= ord(ch) <= 43 or 45 <= ord(ch) <= 58
-                            or 60 <= ord(ch) <= 91 or 93 <= ord(ch) <= 126) for ch in value)):
+                            or 60 <= ord(ch) <= 91 or 93 <= ord(ch) <= 126) for ch in octets)):
             raise ChromeSessionError("cookies")
         if (name.startswith("__Secure-") and not secure
                 or name.startswith("__Host-") and (not secure or domain != host or path != "/")):
@@ -355,15 +364,26 @@ def _capture_cookies(cookies, provider: str, urls: tuple[str, ...]) -> dict[str,
         if name in accepted and accepted[name] != value:
             raise ChromeSessionError("cookies")
         accepted[name] = value
-    required = (("search_api_users_auth",) if provider == "brave" else
-                ("__Secure-next-auth.session-token", "next-auth.session-token"))
-    session_value = next((accepted[name] for name in required if accepted.get(name)), None)
-    if session_value is None:
-        return None
+        expiry[name] = expires
+    if provider == "twitter":
+        # X needs both the session (auth_token) and its CSRF pair (ct0).
+        if not all(accepted.get(name) for name in _X_REQUIRED):
+            return None
+        session_value = accepted["auth_token"]
+    else:
+        required = (("search_api_users_auth",) if provider == "brave" else
+                    ("__Secure-next-auth.session-token", "next-auth.session-token"))
+        session_value = next((accepted[name] for name in required if accepted.get(name)), None)
+        if session_value is None:
+            return None
     header = "; ".join(f"{name}={value}" for name, value in sorted(accepted.items()))
     if len(header) > _COOKIE_LIMIT:
         raise ChromeSessionError("cookies")
-    return {"cookie_header": header, "login_id": hashlib.sha256(session_value.encode("ascii")).hexdigest()}
+    record = {"cookie_header": header, "login_id": hashlib.sha256(session_value.encode("ascii")).hexdigest()}
+    if provider == "twitter":
+        record["cookies"] = dict(accepted)
+        record["expires"] = {name: None if expiry[name] == -1 else int(expiry[name]) for name in _X_REQUIRED}
+    return record
 
 
 def capture_session(
@@ -371,6 +391,10 @@ def capture_session(
     cancel_event=None, on_wait: Callable[[str], None] | None = None,
 ) -> dict:
     """Open one fixed dashboard tab and return its private cookie header and ID.
+
+    For ``provider="twitter"`` the record also carries ``cookies`` (``{name:
+    value}``, x.com only) and ``expires`` (``auth_token``/``ct0`` → epoch
+    seconds, or ``None`` for a session cookie).
 
     Chrome must already share remote debugging. Its user approval prompt and the
     new dashboard tab remain under user control. Cancellation accepts an object
@@ -381,7 +405,7 @@ def capture_session(
     cdp = None
     session_id = None
     try:
-        if not isinstance(provider, str) or provider not in {"brave", "exa"}:
+        if not isinstance(provider, str) or provider not in {"brave", "exa", "twitter"}:
             raise ChromeSessionError("provider")
         if type(port) is not int or not 1024 <= port <= 65535:
             raise ChromeSessionError("port")
@@ -403,8 +427,10 @@ def capture_session(
             budget.remaining()
             raise ChromeSessionError("unavailable") from None
         cdp = _CDP(websocket)
-        dashboard = _BRAVE_DASHBOARD if provider == "brave" else "https://dashboard.exa.ai/home"
-        urls = (_BRAVE_DATA,) if provider == "brave" else (_EXA_CREDITS, _EXA_PLAN)
+        dashboard = (_BRAVE_DASHBOARD if provider == "brave" else
+                     "https://dashboard.exa.ai/home" if provider == "exa" else _X_HOME)
+        urls = ((_BRAVE_DATA,) if provider == "brave" else
+                (_EXA_CREDITS, _EXA_PLAN) if provider == "exa" else (_X_COOKIES,))
         target_id = _identifier(cdp.request("Target.createTarget", {"url": dashboard}).get("targetId"))
         session_id = _identifier(cdp.request("Target.attachToTarget", {"targetId": target_id, "flatten": True}).get("sessionId"))
         if on_wait is not None:

@@ -37,6 +37,7 @@ PLUGIN = ProviderPlugin(
     search_specs=search_specs,
     auth_methods=(
         AuthMethod("api", "Cookie 凭据", "twitter"),
+        AuthMethod("web", "Chrome 登录", "twitter"),
     ),
     balance_note='Twitter / X 仅支持 Cookie 登录，搜索无余额查询接口。',
     platform_scraper=PlatformScraperSpec(

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 from typing import TextIO
 
 from . import oauth, oauth_store
@@ -26,6 +27,89 @@ def _verify(provider: str, cookie: str, deadline: float) -> dict:
     else:
         from .builtin.exa_dashboard import fetch_dashboard
     return fetch_dashboard(cookie, context)
+
+
+_X_VERIFY_FAILED = "X 登录会话验证失败，请确认 Chrome 中已登录 x.com 后重试；原有 Cookie 文件未覆盖。"
+_X_STORAGE_FAILED = "无法保存 X 登录会话，请检查本地凭据存储后重试。"
+_X_PATH_CONFLICT = "设置中的 Cookie 路径指向其他文件，本次登录要在设置或桌面端切换后才生效。"
+
+
+def _verify_twitter(cookies: dict, deadline: float) -> dict:
+    """Return the account behind the cookies; any failure is one fixed message."""
+    try:
+        import asyncio
+        from xkit import Client  # type: ignore
+
+        timeout = max(0.001, min(20.0, deadline - time.monotonic()))
+
+        async def run():
+            client = Client("en-US", timeout=timeout)
+            try:
+                client.set_cookies(cookies)
+                return await asyncio.wait_for(client.user(), timeout=timeout)
+            finally:
+                await client.http.aclose()
+
+        user = asyncio.run(run())
+        screen_name, user_id = getattr(user, "screen_name", None), getattr(user, "id", None)
+        if not isinstance(screen_name, str) or not screen_name or user_id in (None, ""):
+            raise ValueError
+        name = getattr(user, "name", None)
+        return {"screen_name": screen_name, "user_id": str(user_id), "name": name if isinstance(name, str) else None}
+    except Exception:  # The response or transport error may echo cookie values.
+        raise oauth.OAuthFlowError(_X_VERIFY_FAILED, kind="verification") from None
+
+
+def _points_elsewhere(value, managed: Path) -> bool:
+    if not value:
+        return False
+    actual = os.path.normcase(os.path.abspath(os.path.expanduser(str(value))))
+    return actual != os.path.normcase(os.path.abspath(managed))
+
+
+def _save_twitter(record: dict, deadline: float, cancellation, waiting) -> tuple[str, bool]:
+    """Verify, then persist cookies, the keys.json reference and the metadata."""
+    from ..providers import xkit
+    from ..state import runtime
+    from ..state.key_state import key_fingerprint
+    from ..state.keys import default_keys_file, write_keys_file_atomic
+    from ..support.config import config_str
+    from .chrome_session import ChromeSessionCancelled
+    from .login import _read_keys_for_write
+
+    try:
+        cookies = xkit.load_twitter_cookies(dict(record["cookies"]))
+    except ValueError:
+        raise oauth.OAuthFlowError(_X_VERIFY_FAILED, kind="verification") from None
+    waiting("已取得 X 登录会话，正在验证账号。")
+    account = _verify_twitter(cookies, deadline)
+    if cancellation.is_set():
+        raise ChromeSessionCancelled()
+    managed = xkit.managed_twitter_cookies_path()
+    try:
+        setting = config_str(runtime.load_config_safe(None), "twitter_cookies_path")
+        conflict = (_points_elsewhere(os.environ.get("TWITTER_COOKIES_PATH"), managed)
+                    or _points_elsewhere(setting, managed))
+    except ValueError:
+        conflict = True  # An unreadable config may point anywhere; leave keys.json alone.
+    try:
+        keys_path = default_keys_file()
+        keys = None if conflict else _read_keys_for_write(keys_path)
+        write_keys_file_atomic(managed, cookies)
+        if keys is not None and keys.get("twitter") != str(managed):
+            keys["twitter"] = str(managed)
+            write_keys_file_atomic(keys_path, keys)
+        xkit.write_twitter_session({
+            "source": "chrome", **account, "verified_at": int(time.time()), "status": "valid",
+            "auth_token_fp": key_fingerprint(cookies["auth_token"]), "ct0_fp": key_fingerprint(cookies["ct0"]),
+            "auth_token_expires_at": record.get("expires", {}).get("auth_token"),
+        })
+    except (ValueError, OSError):
+        raise oauth.OAuthFlowError(_X_STORAGE_FAILED, kind="storage") from None
+    message = f"已从 Chrome 保存 X 登录会话：@{account['screen_name']}"
+    if conflict:
+        message = f"{message}。{_X_PATH_CONFLICT}"
+    return message, conflict
 
 
 class _Cancellation:
@@ -56,6 +140,11 @@ def login(provider: str, entry: str, *, timeout: float = 300, stdin: TextIO | No
                                  cancel_event=cancellation, on_wait=waiting)
         if cancellation.is_set():
             raise ChromeSessionCancelled()
+        if provider == "twitter":
+            message, conflict = _save_twitter(record, deadline, cancellation, waiting)
+            emit({"event": "complete", "provider": provider, "credential": entry,
+                  "message": message, "path_conflict": conflict})
+            return {"ok": True, "exit_code": 0, "provider": provider, "credential": entry}
         waiting("已取得此服务商的登录会话，正在验证额度查询。")
         from .builtin.exa_dashboard import DashboardUnavailable as ExaDashboardUnavailable
         limited = False

@@ -233,7 +233,7 @@ def login(
             raise LoginError("--account is only supported for api login")
         entries = [item.credential for item in plugin.auth_methods if item.type == "web"]
         entry = credential.strip() if credential else entries[0] if len(entries) == 1 else ""
-        if plugin.id not in {"brave", "exa"} or entry not in entries:
+        if plugin.id not in {"brave", "exa", "twitter"} or entry not in entries:
             raise LoginError(f"provider {plugin.id} 尚未支持 Chrome 会话登录")
         if output_format not in {None, "text", "jsonl"}:
             raise LoginError("chrome 登录只支持 --format jsonl 或 text")
@@ -281,6 +281,11 @@ def logout(provider_id: str, credential: str | None = None, *, http=None) -> dic
         return {"provider": plugin.id, "credential": entry, **result}
     path = default_keys_file()
     data = _read_keys_for_write(path)
+    if plugin.id == "twitter":
+        from ..providers.xkit import twitter_session_path
+
+        # The metadata describes the cookies being logged out; never leave it stale.
+        twitter_session_path().unlink(missing_ok=True)
     if entry not in data:
         return {
             "provider": plugin.id,
