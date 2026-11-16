@@ -1,5 +1,6 @@
 // Core owns the authorized Chrome login and keeps credentials out of the frontend.
-// Search keys stay editable through the existing credential editor; these logins only query usage.
+// Search keys stay editable through the existing credential editor; Brave/Exa logins only query
+// usage while X refreshes its own session card.
 import { showError } from './api.js';
 import { SOURCE_CATALOG } from './source-catalog.js';
 
@@ -17,8 +18,12 @@ export async function mountDashboardLogin(root, api, { source, onComplete } = {}
     return { dispose() {} };
   }
   root.hidden = false;
+  const twitter = plugin.id === 'twitter';
+  const description = twitter
+    ? '复用 Chrome 中已登录的 X 会话，用于搜索和读取帖子。'
+    : '复用 Chrome 现有登录，仅查询此服务商额度。';
   root.innerHTML = `<section class="oauth-login" data-dashboard-login>
-    <div class="oauth-login-head"><div><h3>Chrome 登录</h3><p class="oauth-login-sub">复用 Chrome 现有登录，仅查询此服务商额度。</p></div>
+    <div class="oauth-login-head"><div><h3>Chrome 登录</h3><p class="oauth-login-sub">${description}</p></div>
     <div class="oauth-login-actions"><button type="button" class="primary" data-dashboard-start>用 Chrome 登录</button><button type="button" data-dashboard-cancel hidden>取消登录</button></div></div>
     <p class="oauth-login-status" data-dashboard-status role="status" aria-live="polite"></p>
     <p class="error-message" data-dashboard-error role="alert"></p></section>`;
@@ -51,6 +56,17 @@ export async function mountDashboardLogin(root, api, { source, onComplete } = {}
       const completed = await api.dashboardLogin(plugin.id);
       if (disposed) return;
       if (!completed) { status.textContent = '已取消登录。'; return; }
+      if (twitter) {
+        // X has no balance endpoint; a completed login refreshes the session card instead.
+        status.textContent = '登录已保存，正在刷新 X 会话…';
+        try {
+          await onComplete?.();
+          if (!disposed) status.textContent = '登录完成，X 会话已更新。';
+        } catch (error) {
+          if (!disposed) showError(errorSlot, error, '登录已保存，但 X 会话刷新失败，请重试。');
+        }
+        return;
+      }
       status.textContent = '登录已保存，正在读取用量…';
       // Force one fresh observation after a new login, even if a local estimate
       // is still within its TTL. Normal refreshes keep provider rate limits.

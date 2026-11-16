@@ -42,6 +42,7 @@ const APP_COMMANDS: &[&str] = &[
     "cookie_status",
     "cookie_import",
     "cookie_delete",
+    "twitter_session_status",
     "detect_cli",
     "app_info",
     "start_test_search",

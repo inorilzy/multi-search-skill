@@ -19,6 +19,7 @@ export interface CommandContracts {
   cookie_status: { args: Record<string, never>; result: T.CookieStatus };
   cookie_import: { args: { path: string; confirmed: boolean }; result: T.CookieStatus };
   cookie_delete: { args: { confirmed: boolean }; result: T.CookieStatus };
+  twitter_session_status: { args: { verify: boolean }; result: T.TwitterSessionStatus };
   scrape_settings_save: { args: ScrapeSettingsSaveArgs; result: T.SettingsView };
   rerank_key_save: { args: RerankKeySaveArgs; result: T.SettingsView };
   debug_log_save: { args: DebugLogSaveArgs; result: T.SettingsView };
@@ -60,6 +61,7 @@ export interface ContractMap {
   PathReceipt: T.PathReceipt;
   PathPlan: T.PathPlan;
   CookieStatus: T.CookieStatus;
+  TwitterSessionStatus: T.TwitterSessionStatus;
   CredentialStatus: T.CredentialStatus;
   CredentialOverview: T.CredentialOverview;
   CredentialValue: T.CredentialValue;

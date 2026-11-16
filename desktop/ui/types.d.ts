@@ -405,6 +405,40 @@ export type TestOutcome = {
  */
 result: string, message: string, };
 
+export type TwitterSessionStatus = { configured: boolean, 
+/**
+ * Cookie source as Core resolved it: `env`, `settings`, `keys_file` or `none`.
+ */
+source: string, 
+/**
+ * Home-shortened path from Core, or `None` when no file is configured.
+ */
+path_display: string | null, 
+/**
+ * Irreversible short fingerprint of `auth_token`; never the value itself.
+ */
+auth_token_fp: string | null, 
+/**
+ * Irreversible short fingerprint of `ct0`; never the value itself.
+ */
+ct0_fp: string | null, screen_name: string | null, user_id: string | null, name: string | null, 
+/**
+ * Seconds since the epoch, or `None` when the source has no expiry.
+ */
+auth_token_expires_at: number | null, 
+/**
+ * Seconds since the epoch of the last successful verification.
+ */
+verified_at: number | null, 
+/**
+ * `valid`, `invalid`, `unverified`, `missing`, `error`, or a new value added later.
+ */
+status: string, error?: string, 
+/**
+ * Login method recorded next to the cookies when its fingerprints still match: `chrome`.
+ */
+session_source?: string, };
+
 export type UpdateOutcome = { 
 /**
  * updated | blocked | failed, or a new value added later; UI must fall back to a raw string.

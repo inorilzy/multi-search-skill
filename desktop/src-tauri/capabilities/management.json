@@ -9,6 +9,7 @@
     "allow-cookie-status",
     "allow-cookie-import",
     "allow-cookie-delete",
+    "allow-twitter-session-status",
     "allow-detect-cli",
     "allow-app-info",
     "allow-start-test-search",

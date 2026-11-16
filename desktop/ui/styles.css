@@ -1404,6 +1404,125 @@
   .oauth-login [data-info="oauth-error"]:empty {
     display: none;
   }
+  .keyless-detail > .x-session-slot {
+    grid-column: 1 / -1;
+  }
+  .x-session-card {
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--muted);
+    border-radius: 8px;
+    background: #f7fafb;
+    padding: 14px 16px;
+    margin: 0 0 16px;
+  }
+  .x-session-card[data-state=valid] {
+    border-left-color: var(--teal);
+  }
+  .x-session-card[data-state=invalid], .x-session-card[data-state=error] {
+    border-left-color: var(--red);
+  }
+  .x-session-card[data-state=unverified] {
+    border-left-color: var(--amber);
+  }
+  .x-session-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .x-session-head h3 {
+    margin: 0;
+    font-size: 14px;
+  }
+  .x-session-sub {
+    margin: 4px 0 0;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--muted);
+  }
+  .x-session-badge {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 2px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .x-session-badge[data-kind=valid] {
+    border-color: #b7d9cf;
+    background: var(--scrape-tint);
+    color: var(--teal-strong);
+  }
+  .x-session-badge[data-kind=invalid], .x-session-badge[data-kind=error] {
+    border-color: #e6c3c6;
+    color: var(--red);
+  }
+  .x-session-badge[data-kind=unverified] {
+    border-color: var(--scrape-warning-border);
+    background: var(--scrape-warning-bg);
+    color: var(--amber);
+  }
+  .x-session-details {
+    display: grid;
+    grid-template-columns: repeat(auto-fit,minmax(150px,1fr));
+    gap: 10px 18px;
+    margin: 14px 0 0;
+  }
+  .x-session-details div {
+    min-width: 0;
+  }
+  .x-session-details dt {
+    margin: 0;
+    font-size: 12px;
+    letter-spacing: .04em;
+    color: var(--muted);
+  }
+  .x-session-details dd {
+    margin: 3px 0 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .x-session-details code {
+    font-family: Consolas,"Microsoft YaHei",monospace;
+    font-size: 13px;
+  }
+  .x-session-card .error-message:empty {
+    display: none;
+  }
+  .x-session-actions {
+    align-items: flex-start;
+    margin-top: 14px;
+  }
+  .x-session-login {
+    flex: 1 1 260px;
+    min-width: 0;
+  }
+  .x-session-login .oauth-login {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .x-session-login .oauth-login-head {
+    justify-content: flex-start;
+  }
+  .x-session-login .oauth-login-head h3 {
+    font-size: 13px;
+  }
+  .x-session-login .oauth-login-status {
+    margin-top: 6px;
+    font-size: 12px;
+    font-weight: 400;
+  }
+  .x-session-login .oauth-login-status:empty {
+    display: none;
+  }
   .exa-admin-key {
     margin-top: 18px;
     border-top: 1px solid var(--line);

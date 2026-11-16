@@ -245,11 +245,11 @@ pub(crate) fn validate_provider(provider: &str) -> Result<String, String> {
     Ok(plugin.id.clone())
 }
 
-/// Existing-profile sharing is restricted to the two balance dashboard providers and also
-/// requires their catalog declaration; a future web method does not silently gain Chrome access.
+/// Existing-profile sharing is restricted to providers that declare a `web` login method in the
+/// shared catalog. A catalog entry without that declaration never gains Chrome access.
 pub(crate) fn validate_chrome_provider(provider: &str) -> Result<String, String> {
     let plugin = crate::source_catalog::catalog().plugin(provider);
-    if !matches!(provider, "brave" | "exa") || !plugin.is_some_and(|plugin| {
+    if !matches!(provider, "brave" | "exa" | "twitter") || !plugin.is_some_and(|plugin| {
         plugin.auth_methods.iter().any(|method| method.method_type == "web")
     }) {
         return Err("不支持此服务商的 Chrome 登录".into());
@@ -551,7 +551,8 @@ mod tests {
     fn chrome_requires_an_allowlisted_provider_and_web_declaration() {
         assert_eq!(validate_chrome_provider("brave").unwrap(), "brave");
         assert_eq!(validate_chrome_provider("exa").unwrap(), "exa");
-        for provider in ["", " brave ", "Brave", "exa_admin", "brave_dashboard", "parallel", "firecrawl", "../exa"] {
+        assert_eq!(validate_chrome_provider("twitter").unwrap(), "twitter");
+        for provider in ["", " brave ", "Brave", "exa_admin", "brave_dashboard", "parallel", "firecrawl", "Twitter", "../exa"] {
             assert!(validate_chrome_provider(provider).is_err());
         }
         assert_eq!(method_args("exa", LoginMethod::Chrome), vec![
