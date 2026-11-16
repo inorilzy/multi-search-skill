@@ -8,6 +8,7 @@ import json
 import sys
 import time
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -388,6 +389,20 @@ def build_parser() -> argparse.ArgumentParser:
     _add_format_argument(logs_list_parser)
     logs_list_parser.set_defaults(handler=_handle_logs_list)
 
+    session_parser = subparsers.add_parser("session", help="inspect provider session status")
+    session_subparsers = session_parser.add_subparsers(dest="session_command", required=True)
+    session_status_parser = session_subparsers.add_parser("status", help="show provider session status")
+    session_status_parser.add_argument("provider", choices=("twitter",), help="provider (plugin) id")
+    session_status_parser.add_argument(
+        "--verify", action="store_true",
+        help="verify the active session against the provider and refresh metadata",
+    )
+    session_status_parser.add_argument(
+        "--format", choices=("json", "text"), default="json",
+        help="output format (default: json)",
+    )
+    session_status_parser.set_defaults(handler=_handle_session_status)
+
     return parser
 
 
@@ -706,6 +721,16 @@ def _handle_logout(args: argparse.Namespace) -> dict[str, Any]:
         raise CLIUsageError(str(exc)) from exc
 
 
+def _handle_session_status(args: argparse.Namespace) -> dict[str, Any]:
+    from .src.providers.xkit_session import twitter_session_status
+    from .src.state import runtime
+
+    if args.provider != "twitter":  # pragma: no cover - argparse constrains values
+        raise CLIUsageError(f"unsupported session provider: {args.provider}")
+    config = runtime.load_config_safe(None)
+    return twitter_session_status(config, verify=bool(args.verify))
+
+
 def _handle_sources(args: argparse.Namespace) -> dict[str, Any]:
     # Imported lazily so the light search CLI paths do not grow their import graph.
     from .src.search.catalog import build_configured_source_catalog
@@ -805,6 +830,8 @@ def _write_payload(payload: Any, output_format: str, stream: TextIO) -> None:
             stream.write(render_usage_text(payload))
         elif isinstance(payload, dict) and "providers" in payload:
             stream.write(_render_balance_text(payload))
+        elif _is_twitter_session_payload(payload):
+            stream.write(_render_twitter_session_text(payload))
         else:
             stream.write(_render_human(payload))
     else:  # pragma: no cover - argparse constrains values
@@ -1055,6 +1082,42 @@ def _number_text(value: Any) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
+
+
+_SESSION_STATUS_LABELS = {
+    "valid": "有效",
+    "invalid": "失效",
+    "unverified": "未验证",
+    "missing": "未配置",
+    "error": "查询失败",
+}
+
+
+def _is_twitter_session_payload(payload: Any) -> bool:
+    return (
+        isinstance(payload, dict)
+        and {"configured", "source", "status"} <= set(payload)
+        and "auth_token_fp" in payload
+    )
+
+
+def _render_twitter_session_text(payload: dict[str, Any]) -> str:
+    status = str(payload.get("status") or "error")
+    parts: list[str] = []
+    if payload.get("screen_name"):
+        parts.append(f"@{payload['screen_name']}")
+    parts.append(_SESSION_STATUS_LABELS.get(status, status))
+    fp = payload.get("auth_token_fp")
+    if isinstance(fp, str) and fp:
+        parts.append(f"auth_token …{fp.split(':')[-1][-4:]}")
+    verified_at = payload.get("verified_at")
+    if isinstance(verified_at, (int, float)) and not isinstance(verified_at, bool):
+        when = datetime.fromtimestamp(int(verified_at), timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
+        parts.append(f"上次验证 {when}")
+    error = payload.get("error")
+    if isinstance(error, str) and error:
+        parts.append(" ".join(error.split()))
+    return f"X 会话：{' · '.join(parts)}"
 
 
 def _render_key_rows(rows: list[dict[str, Any]], *, markdown: bool) -> list[str]:
