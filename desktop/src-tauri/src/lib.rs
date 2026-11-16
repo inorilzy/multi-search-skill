@@ -30,6 +30,7 @@ pub mod skill;
 mod skill_common;
 pub mod skill_manage;
 pub mod source_catalog;
+pub mod twitter_session;
 pub mod user_path;
 pub mod usage;
 mod windows_util;
@@ -70,6 +71,7 @@ pub mod contract {
         SettingsInput, SettingsView,
     };
     pub use crate::skill::{SkillInstall, SkillPlan};
+    pub use crate::twitter_session::TwitterSessionStatus;
     pub use crate::skill_manage::{
         InstallState, RemoveOutcome, RemovePlan, SkillStatus, UpdateOutcome, UpdatePlan,
     };
@@ -306,6 +308,67 @@ pub mod oauth_login_fixture {
 
     pub fn args(provider: &str) -> Vec<String> {
         crate::oauth_login::login_args(provider)
+    }
+
+    pub fn validate_chrome(provider: &str) -> Result<String, String> {
+        crate::oauth_login::validate_chrome_provider(provider)
+    }
+}
+
+/// Test seam for the managed-cookie adoption after a Chrome login. Not a supported public API.
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub mod cookie_fixture {
+    use crate::RuntimeEnvironment;
+
+    pub fn adopt_managed_after_login(
+        environment: &RuntimeEnvironment,
+    ) -> Result<Option<String>, String> {
+        crate::cookie::adopt_managed_after_login(environment)
+    }
+}
+
+/// Test seam for the X session status command boundary. Not a supported public API.
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub mod twitter_session_fixture {
+    use crate::twitter_session::TwitterSessionStatus;
+    use crate::RuntimeEnvironment;
+    use std::path::Path;
+    use std::time::Duration;
+
+    pub fn args(verify: bool) -> Vec<String> {
+        crate::twitter_session::args(verify)
+    }
+
+    pub fn parse(stdout: &str) -> Result<TwitterSessionStatus, String> {
+        crate::twitter_session::parse_session_status(stdout)
+    }
+
+    pub fn interpret(
+        timed_out: bool,
+        code: Option<i32>,
+        truncated: bool,
+        stdout: &str,
+    ) -> Result<TwitterSessionStatus, String> {
+        crate::twitter_session::interpret_parts(timed_out, code, truncated, stdout)
+    }
+
+    pub fn view(
+        environment: &RuntimeEnvironment,
+        cli: &Path,
+        verify: bool,
+    ) -> Result<TwitterSessionStatus, String> {
+        crate::twitter_session::view(environment, cli, verify)
+    }
+
+    pub fn view_with_timeout(
+        environment: &RuntimeEnvironment,
+        cli: &Path,
+        verify: bool,
+        timeout: Duration,
+    ) -> Result<TwitterSessionStatus, String> {
+        crate::twitter_session::view_with_timeout(environment, cli, verify, timeout)
     }
 }
 

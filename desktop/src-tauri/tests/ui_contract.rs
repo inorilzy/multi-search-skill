@@ -49,6 +49,7 @@ macro_rules! for_each_contract_type {
     ($macro:ident) => {
         $macro!(
             contract::CookieStatus,
+            contract::TwitterSessionStatus,
             contract::Discovery,
             contract::CliStatus,
             contract::AppInfo,

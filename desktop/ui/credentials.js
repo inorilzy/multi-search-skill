@@ -5,6 +5,7 @@ import { SEARCH_SOURCES } from './catalog.js';
 import { SOURCE_CATALOG } from './source-catalog.js';
 import { mountOAuthLogin } from './oauth-login.js';
 import { mountDashboardLogin } from './dashboard-login.js';
+import { formatTimestamp } from './balance.js';
 
 // Search sources come from the catalog generated from Python core metadata (one source of truth for
 // the CLI and this UI). Scraper-only providers also live there: they have credentials but no search
@@ -602,6 +603,92 @@ export async function mountCredentialBody(root, api, { source = DEFAULT_SOURCE, 
   };
 }
 
+
+const SESSION_STATUS_LABELS = { valid: '有效', invalid: '失效', unverified: '未验证', missing: '未配置', error: '查询失败' };
+const SESSION_SOURCE_LABELS = { chrome: 'Chrome 登录', settings: '文件导入', keys_file: '文件导入', env: '环境变量', none: '未配置' };
+// Unix seconds are what Core stores; an unknown value is never shown as the epoch.
+const sessionTime = value => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '未知';
+  return formatTimestamp(new Date(value * 1000).toISOString());
+};
+// Fingerprints are already irreversible; keep only a short tail like the CLI text summary.
+const fingerprintText = value => typeof value === 'string' && value ? `…${value.slice(-4)}` : '—';
+
+/** X session card: fingerprints and status only, never cookie values.
+ * @param {HTMLElement} root @param {any} api @param {{ onStatus?: (view: any) => void }} [options] */
+export async function mountTwitterSession(root, api, { onStatus } = {}) {
+  root.innerHTML = `<section class="x-session-card" data-x-session data-state="loading" aria-labelledby="x-session-title">
+    <div class="x-session-head"><div><h3 id="x-session-title">X 会话</h3><p class="x-session-sub">只显示指纹，不读取或显示 Cookie 明文。</p></div>
+    <span class="x-session-badge" data-x-session-badge data-kind="loading" role="status" aria-live="polite">正在读取…</span></div>
+    <dl class="x-session-details">
+      <div><dt>账号</dt><dd data-x-session-account>—</dd></div>
+      <div><dt>来源</dt><dd data-x-session-source>—</dd></div>
+      <div><dt>auth_token</dt><dd><code data-x-session-auth-token>—</code></dd></div>
+      <div><dt>ct0</dt><dd><code data-x-session-ct0>—</code></dd></div>
+      <div><dt>到期时间</dt><dd data-x-session-expires>未知</dd></div>
+      <div><dt>上次验证</dt><dd data-x-session-verified>未知</dd></div>
+    </dl>
+    <p class="error-message" data-x-session-error role="alert"></p>
+    <div class="run-controls x-session-actions"><button type="button" data-x-session-verify>重新验证</button><div class="x-session-login" data-x-session-login></div></div>
+  </section>`;
+  const q = selector => /** @type {any} */ (root.querySelector(selector));
+  let disposed = false, busy = false;
+  function setBusy(value) {
+    busy = value;
+    root.setAttribute('aria-busy', String(value));
+    q('[data-x-session-verify]').disabled = value;
+    q('[data-x-session-verify]').textContent = value ? '正在验证…' : '重新验证';
+  }
+  function render(view) {
+    if (disposed) return;
+    const status = view?.status || 'error';
+    q('[data-x-session]').dataset.state = status;
+    const badge = q('[data-x-session-badge]');
+    badge.dataset.kind = status;
+    badge.textContent = SESSION_STATUS_LABELS[status] || status || '查询失败';
+    q('[data-x-session-account]').textContent = view?.screen_name
+      ? `@${view.screen_name}${view.name ? ` · ${view.name}` : ''}` : '—';
+    q('[data-x-session-source]').textContent = view?.configured
+      ? SESSION_SOURCE_LABELS[view?.session_source || view?.source] || '未知' : '未配置';
+    q('[data-x-session-auth-token]').textContent = fingerprintText(view?.auth_token_fp);
+    q('[data-x-session-ct0]').textContent = fingerprintText(view?.ct0_fp);
+    q('[data-x-session-expires]').textContent = sessionTime(view?.auth_token_expires_at);
+    q('[data-x-session-verified]').textContent = sessionTime(view?.verified_at);
+    q('[data-x-session-error]').textContent = typeof view?.error === 'string' ? view.error : '';
+    onStatus?.(view);
+  }
+  async function refresh(verify = false) {
+    if (busy || disposed) return;
+    setBusy(true);
+    q('[data-x-session-error]').textContent = '';
+    try {
+      const view = await api.twitterSessionStatus(Boolean(verify));
+      if (!disposed) render(view);
+    } catch (error) {
+      if (!disposed) {
+        q('[data-x-session]').dataset.state = 'error';
+        const badge = q('[data-x-session-badge]');
+        badge.dataset.kind = 'error';
+        badge.textContent = '查询失败';
+        showError(q('[data-x-session-error]'), error, '无法读取 X 会话状态，请重试。');
+        onStatus?.(null);
+      }
+    } finally { if (!disposed) setBusy(false); }
+  }
+  q('[data-x-session-verify]').addEventListener('click', () => void refresh(true));
+  let dashboard = { dispose() {} };
+  if (typeof api?.dashboardLogin === 'function' && typeof api?.dashboardLoginCancel === 'function') {
+    dashboard = await mountDashboardLogin(q('[data-x-session-login]'), api, {
+      source: 'twitter',
+      onComplete: () => refresh(false),
+    });
+  }
+  await refresh(false);
+  return {
+    refresh: () => refresh(false),
+    dispose() { disposed = true; dashboard.dispose(); root.replaceChildren(); },
+  };
+}
 
 export function providerIdForSource(source) {
   return SOURCE_CATALOG.plugins.find(plugin => plugin.id === source

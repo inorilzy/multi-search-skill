@@ -1,4 +1,4 @@
-import { SOURCES, mountCredentialBody, mountProviderAccounts, providerIdForSource } from './credentials.js';
+import { SOURCES, mountCredentialBody, mountProviderAccounts, mountTwitterSession, providerIdForSource } from './credentials.js';
 import { createMeter, createAlertBadge } from './meter.js';
 import { showError } from './api.js';
 import { SOURCE_CATALOG } from './source-catalog.js';
@@ -218,10 +218,19 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     if (disposed) return;
     rec.kind = kind;
     rec.state.dataset.kind = kind;
-    rec.state.textContent = text;
+    // X's row subtitle is the verified account while the session is valid; other cookie states
+    // keep the existing credential wording.
+    rec.state.textContent = kind === 'configured' && rec.entry.cookie && rec.sessionText ? rec.sessionText : text;
     rec.summary.textContent = kind === 'configured' ? rec.entry.cookie ? 'Cookie 文件' : '••••••••••••••••••' : rec.entry.cookie ? 'Cookie 路径' : rec.entry.keyOptional ? '可选' : rec.entry.keyed ? '—' : '无需配置';
     rec.summaryText.textContent = kind === 'configured' ? rec.entry.cookie ? 'Cookie 路径已配置' : 'API Key 已配置（不显示）' : rec.entry.keyOptional ? '未配置（可选，无 Key 也能用）' : rec.entry.keyed || rec.entry.cookie ? '未配置' : '无需配置';
     refreshStats();
+  }
+  // X has a session card of its own. Only a verified account changes the list subtitle; every
+  // other state keeps the existing credential wording.
+  function applyTwitterSession(rec, view) {
+    if (!rec || rec.entry.source !== 'twitter') return;
+    rec.sessionText = view?.status === 'valid' && view.screen_name ? `@${view.screen_name} · 有效` : '';
+    if (rec.kind === 'configured') rec.state.textContent = rec.sessionText || 'Cookie 路径已配置';
   }
   function updateRow(rec, view) {
     if (disposed) return;
@@ -290,7 +299,7 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
       <details class="provider-about"><summary>服务商信息</summary><p class="provider-note">${esc(DESCRIPTIONS[entry.source])}</p><p class="provider-note"><span data-key-summary aria-hidden="true">—</span> <span data-key-summary-text>未配置</span>${oauth ? ' · <span data-login-status>浏览器登录：状态未知</span>' : ''}</p></details></div>
       <footer class="provider-dialog-foot"><p class="provider-note">凭据只保存在本机；测试会向服务商发请求，可能消耗额度。</p><button type="button" class="primary" data-dialog-close>完成</button></footer>
       </section></div>`;
-    const rec = { entry, row, pick: row.querySelector('[data-pick]'), box: row.querySelector('[data-toggle]'), state: row.querySelector('[data-row-status]'), summary: row.querySelector('[data-key-summary]'), summaryText: row.querySelector('[data-key-summary-text]'), result: row.querySelector('[data-row-result]'), refreshUsageButton: row.querySelector('[data-row-refresh-usage]'), testButton: row.querySelector('[data-row-test]'), error: row.querySelector('[data-row-error]'), detail: row.querySelector('[data-source-detail]'), kind: entry.keyed || entry.cookie ? 'unknown' : 'keyless', test: { ...IDLE } };
+    const rec = { entry, row, pick: row.querySelector('[data-pick]'), box: row.querySelector('[data-toggle]'), state: row.querySelector('[data-row-status]'), summary: row.querySelector('[data-key-summary]'), summaryText: row.querySelector('[data-key-summary-text]'), result: row.querySelector('[data-row-result]'), refreshUsageButton: row.querySelector('[data-row-refresh-usage]'), testButton: row.querySelector('[data-row-test]'), error: row.querySelector('[data-row-error]'), detail: row.querySelector('[data-source-detail]'), kind: entry.keyed || entry.cookie ? 'unknown' : 'keyless', test: { ...IDLE }, sessionText: '' };
     // Account-only OAuth credentials are not exposed by credential_status. Their login
     // state stays unknown until this page observes a completed browser login.
     Object.assign(rec, { oauth, login: row.querySelector('[data-login-status]'), keyCount: row.querySelector('[data-key-count]') });
@@ -417,6 +426,16 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     rec.detail.append(panel);
     let stale = false;
     const button = panel.querySelector('button');
+    let session = null;
+    if (rec.entry.source === 'twitter' && rec.entry.cookie && typeof api.twitterSessionStatus === 'function') {
+      const slot = doc.createElement('div');
+      slot.className = 'x-session-slot';
+      panel.prepend(slot);
+      session = await mountTwitterSession(slot, api, {
+        onStatus: view => { if (!stale && !disposed) applyTwitterSession(rec, view); },
+      });
+      if (stale) { session.dispose(); session = null; }
+    }
     const show = result => {
       if (stale || disposed) return;
       updateTest(rec, result);
@@ -434,7 +453,7 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
       } catch (error) { show({ kind: 'error', title: '测试失败', message: showError(panel.querySelector('[data-info="test"]'), error, '测试启动失败，请检查 CLI 后重试。').message }); }
       finally { if (!stale && !disposed) button.disabled = false; }
     });
-    return { dispose() { stale = true; } };
+    return { dispose() { stale = true; session?.dispose(); } };
   }
 
   for (const entry of ENTRIES) buildRow(entry);
@@ -452,6 +471,9 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     renderCache(rec);
     showError(rec.error, error, '状态读取失败，请重新进入本页重试。');
   }));
+  const sessionLoad = typeof api.twitterSessionStatus === 'function'
+    ? api.twitterSessionStatus(false).then(view => { if (!disposed) applyTwitterSession(rows.get('twitter'), view); }, () => {})
+    : Promise.resolve();
   const retrySettings = root.querySelector('[data-action="retry-settings"]');
   async function loadSettings() {
     try {
@@ -464,7 +486,7 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     }
   }
   retrySettings.addEventListener('click', () => { retrySettings.disabled = true; void loadSettings().finally(() => { retrySettings.disabled = false; }); });
-  await Promise.all([loadSettings(), loadCache(), ...loads]);
+  await Promise.all([loadSettings(), loadCache(), ...loads, sessionLoad]);
   // No row is expanded on entry: opening a detail re-reads its status, and the overview above
   // already has every row's status, so an automatic expansion only cost an extra request.
   refreshStats();

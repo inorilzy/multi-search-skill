@@ -80,6 +80,11 @@ export const schemas = {
     status: 's', directory: 's', reason: 's', can_add: 'b', can_remove: 'b', warning: 's',
   }),
   CookieStatus: schema({ present: 'b', mode: 's', path: 'sn', configured_path: 'sn' }),
+  TwitterSessionStatus: schema({
+    configured: 'b', source: 's', path_display: 'sn', auth_token_fp: 'sn', ct0_fp: 'sn',
+    screen_name: 'sn', user_id: 'sn', name: 'sn', auth_token_expires_at: 'nn', verified_at: 'nn',
+    status: 's', error: 'so', session_source: 'so',
+  }),
   CredentialStatus: schema({ state: 's', saved_at: 'nn', error: 's' }),
   CredentialOverview: schema({
     source: 's', store: 'CredentialStatus', effective_source: 's',

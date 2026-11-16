@@ -53,6 +53,7 @@ const ERROR_MESSAGES = {
   cookie_status_failed: 'Cookie 状态读取失败，请重试。',
   cookie_import_failed: 'Cookie 导入失败，原文件与已导入的 Cookie 都没有改动。',
   cookie_delete_failed: 'Cookie 删除失败，请重试。',
+  twitter_session_status_failed: 'X 会话状态读取失败，请重试。',
   scrape_settings_save_failed: '抓取设置保存失败，原配置未改变。',
   rerank_key_save_failed: '重排 API 密钥保存失败，原密钥文件未改变。',
   debug_log_save_failed: '搜索详情开关保存失败，原设置未改变。',
@@ -257,6 +258,7 @@ export function managementApi(invoke) {
       if (confirmed !== true) throw new ApiError(new TypeError('Cookie 删除需要显式确认。'), 'INVALID_ARGUMENT');
       return call('cookie_delete', { confirmed }, 'CookieStatus');
     },
+    twitterSessionStatus: verify => call('twitter_session_status', { verify: Boolean(verify) }, 'TwitterSessionStatus'),
     settingsView: () => call('settings_view', undefined, 'SettingsView'),
     settingsSave: input => call('settings_save', { input }, 'SettingsView'),
     scrapeSettingsSave: async backends => {

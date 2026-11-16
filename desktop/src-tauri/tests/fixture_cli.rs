@@ -107,6 +107,29 @@ fn main() {
         );
         std::fs::write(path, body).unwrap();
     }
+    if args.first().map(String::as_str) == Some("session") {
+        match env::var("FIXTURE_TWITTER_SESSION").as_deref() {
+            Ok("hang") => thread::sleep(Duration::from_secs(60)),
+            Ok("invalid") => println!("not-json"),
+            Ok("failure") => {
+                eprintln!("usage error: cannot read configuration");
+                std::process::exit(1);
+            }
+            Ok("truncated") => println!("{}", "x".repeat(5 * 1024 * 1024)),
+            // An older/newer CLI could add fields the desktop must ignore, including anything
+            // that looks secret. The desktop view must never copy unknown fields through.
+            Ok("extra") => println!(
+                "{{\"configured\":true,\"source\":\"settings\",\"path_display\":\"~/.multi-search/twitter-cookies.json\",\"auth_token_fp\":\"sha256:aaaa1111\",\"ct0_fp\":\"sha256:bbbb2222\",\"screen_name\":\"fixture_x\",\"user_id\":\"42\",\"name\":\"Fixture X\",\"auth_token_expires_at\":null,\"verified_at\":1700000000,\"status\":\"valid\",\"auth_token\":\"synthetic-cookie-secret\",\"ct0\":\"synthetic-ct0-secret\"}}"
+            ),
+            _ => println!(
+                "{}",
+                env::var("FIXTURE_TWITTER_SESSION_JSON").unwrap_or_else(|_|
+                    r#"{"configured":true,"source":"settings","path_display":"~/.multi-search/twitter-cookies.json","auth_token_fp":"sha256:aaaa1111","ct0_fp":"sha256:bbbb2222","screen_name":"fixture_x","user_id":"42","name":"Fixture X","auth_token_expires_at":null,"verified_at":1700000000,"status":"valid"}"#.into()
+                )
+            ),
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("login") {
         if let Ok(path) = env::var("FIXTURE_OAUTH_PID") {
             std::fs::write(path, std::process::id().to_string()).unwrap();

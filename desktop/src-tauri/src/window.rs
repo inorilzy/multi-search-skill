@@ -73,6 +73,24 @@ async fn cookie_delete(
     .await
 }
 
+/// X session status through the managed CLI. Core returns fingerprints and status only; cookie
+/// values never cross this boundary.
+#[tauri::command]
+async fn twitter_session_status(
+    manager: tauri::State<'_, Arc<DesktopManager>>,
+    verify: bool,
+) -> Result<crate::twitter_session::TwitterSessionStatus, String> {
+    let manager = manager.inner().clone();
+    offload(
+        move || {
+            let cli = manager.execution_cli()?;
+            crate::twitter_session::view(&manager.environment, &cli, verify)
+        },
+        "twitter_session_status_failed",
+    )
+    .await
+}
+
 #[tauri::command]
 async fn detect_cli(manager: tauri::State<'_, Arc<DesktopManager>>) -> Result<CliStatus, String> {
     let manager = manager.inner().clone();
@@ -776,6 +794,7 @@ pub fn run() {
             cookie_status,
             cookie_import,
             cookie_delete,
+            twitter_session_status,
             detect_cli,
             app_info,
             start_test_search,
