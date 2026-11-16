@@ -33,27 +33,24 @@ these commands. Non-secret configuration resolves from
 `~/.multi-search/multi-search-config.json`, then the checkout default. An
 explicitly configured missing file is an error.
 
-Twitter/X cookies always come from a plaintext cookie file named by
-`TWITTER_COOKIES_PATH` or the saved `twitter_cookies_path` (the desktop import
-writes `~/.multi-search/twitter-cookies.json`). A legacy `twitter_cookies_mode`
-setting is ignored.
+Twitter/X cookies resolve from `TWITTER_COOKIES_PATH`, the saved
+`twitter_cookies_path`, or the `twitter` entry in `keys.json` (the desktop
+import validates and writes a normalized `{name: value}` object to
+`~/.multi-search/twitter-cookies.json`). Cookie files accept a `{name: value}`
+JSON object, a browser-extension export list `[{name, value, domain?}]` (keeping
+`x.com` / `twitter.com` entries, preferring `x.com` on duplicate names), or a
+`{"cookies": ...}` wrapper when the top-level object has no `auth_token`; the
+normalized map must include non-empty `auth_token` and `ct0`. A legacy
+`twitter_cookies_mode` setting is ignored.
 
-The `xkit-py` dependency for Twitter/X is currently commented out in
-`pyproject.toml` (its repository is private), so Twitter/X search and post
-fetching return an explicit "install xkit" error while every other source works.
-When it is re-enabled, CLI installations include `xkit-py` automatically, from
-the GitHub commit pinned in the project dependencies. The PyPI 2.6.3 archives
-omit the client subpackage, so installing `xkit-py` separately is insufficient.
-The pinned repository is private: installation requires Git credentials with
-read access, including in CI. For an authorized GitHub CLI account, run
-`gh auth login` and `gh auth setup-git` if working Git credentials are absent;
-do not put credentials in dependency URLs. In a
-checkout, `uv sync --locked` installs all dependencies and removes the retired
-`twikit-ng` distribution. Both distributions own the `twikit` module directory;
-when upgrading an existing pip environment, uninstall `twikit-ng` before
-installing the project. XKit uses saved cookies and initializes its X web
-session on the first request; no browser installation or separate setup command
-is needed. Installation success does not verify X connectivity or authentication.
+CLI installations include `xkit-py==3.0.1` from PyPI automatically via
+`pyproject.toml`. In a checkout, `uv sync --locked` installs all dependencies
+and removes the retired `twikit-ng` distribution. Both distributions own the
+`twikit` module directory; when upgrading an existing pip environment, uninstall
+`twikit-ng` before installing the project. XKit uses saved cookies and
+initializes its X web session on the first request; no browser installation or
+separate setup command is needed. Installation success does not verify X
+connectivity or authentication.
 
 ## Shell safety for untrusted values
 
@@ -157,7 +154,9 @@ An explicit empty array or an unknown name is a configuration error. Keyed
 channels without a usable key are skipped at runtime; results still report
 the service (`jina`, `firecrawl`, …) in `via`.
 `--backend` only overrides the chain for that single `fetch` call and is not
-saved to settings. Twitter/X URLs always use their dedicated scraper. Site memory then adjusts the order per site: a pinned backend
+saved to settings. URLs matched by a plugin-declared platform scraper
+(currently Twitter/X) are handled by that dedicated scraper ahead of the scrape
+chain. Site memory then adjusts the order per site: a pinned backend
 (`site set-preference`) moves first and a cooling backend moves last; success
 counts never reorder the chain.
 

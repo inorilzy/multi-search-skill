@@ -38,7 +38,7 @@ uv run --locked multi-search read src_... --keyword 'TaskGroup' --limit 2000
 - `multi_search_mcp/cli.py`：唯一产品入口 `multi-search` CLI，直接调用共享 Core。
 - `multi_search_mcp/tools.py`：仅保留的兼容 Python 适配器，无 MCP 依赖或服务；所有产品能力已由 CLI 提供；本模块只保留旧 Python 调用形状并转发 Core，不再承载独立实现。
 - `multi_search_mcp/src/`：按职责拆分的搜索、抓取、状态、诊断和格式化模块；`service.py` 只是兼容 facade，不再承载实现。
-- `multi_search_mcp/src/plugins/`：内置服务商插件，每个服务商一个声明，统一给出搜索源、抓取通道、登录方式和余额查询能力；搜索与抓取注册表都由这些声明生成。
+- `multi_search_mcp/src/plugins/`：内置服务商插件，每个服务商一个声明，统一给出搜索源、抓取通道、平台抓取器、登录方式和余额查询能力；搜索与抓取注册表都由这些声明生成。
 - `multi_search_mcp/src/providers/`：第三方调用适配（XKit / Tavily），含托管 Twitter Cookie 的运行时装配；搜索器和抓取器通过这里取得客户端。
 - `multi-search-config.json`：仓库开发用的非敏感示例/默认配置。
 
@@ -60,8 +60,8 @@ CLI 子命令是 `search`、`fetch`、`read`、`doctor`、`sources`、`keys stat
 | 04 服务商 | 一列一行一家服务商，页面标题与侧边栏一致为「服务商」（eyebrow `PROVIDERS`）。收起行 = 图标、名称、「N 个账号 · M 个 Key」、合计余额细进度条、状态提醒、启用开关；展开 = 按账号分组的管理面板：浏览器登录、新建账号、给账号加 Key、删除 Key、重命名 / 删除账号、连接测试。登录后拿不到搜索 Key 的服务商（Parallel）提示「请为这个账号添加搜索 Key」；Exa 管理 Key 与 Parallel 账户令牌显示在账号下并标「仅查余额」。页面仍保留搜索源概览、筛选与连接测试；Jina 可维护静态 `exhausted` 标记。Key 以明文保存在 `~/.multi-search/keys.json`（仅当前用户可读写），余额与本机用量在「05 用量」页查看；默认只显示掩码，测试可能消耗额度。 |
 | 05 用量 | 一列一行一家服务商。收起行 = 图标、名称、合计剩余进度条与百分比（相对值显示数值与「相对」标记）、「N 个账号 · M 个 Key」、一句状态提醒（撑不到重置 / 需要凭据 / 重置时间）和展开箭头；展开 = 账号行（名称、来源、进度条、数值）→ Key 行（指纹、进度条、数值），再加近 30 天走势、配速句与本机调用，并提供单家刷新与「去设置」。没有上限的余额以本周期历史最高剩余为满格标「相对值」；完全没有余额接口的服务商显示「无余额接口 · 今天调用 N 次」。说明性文字只出现在展开后或页面底部一行小字。展开状态在刷新后保持，页面顶部只有「刷新全部」与一行小字更新时间。刷新遵守服务商缓存时长，本机调用统计不等于服务商计费次数，历史只保留 30 天。 |
 | 06 搜索设置 | 读写默认路由、全局超时（1–90 秒）、同一网站最多条数（1–15，默认 3）和路由组：可新建、编辑、复制、删除分组（标识、名称、搜索源、可继承的独立超时），或恢复内置五组；分组以卡片列出，编辑器在该卡片下就地展开，搜索源支持全选、全不选与反选批量勾选；全局禁用的搜索源保留为组员但执行时跳过。另有「模型重排」开关（默认关闭）：开启后填写 System One 的 Base URL 与模型名（必填）、Jev 与 RRF 的排序权重滑块（默认各 50%）以及候选数 / 批量 / 超时高级项，写入配置块的 `ranking` 键；保存时只写入已知 `ranking` 键、丢弃未知字段（重新保存即可自愈），非法的已存 `ranking` 块回退默认值并提示。API 密钥单独保存到 `~/.multi-search/keys.json` 的 `systemone` 条目（Unix 上为 0600），不写进设置，也从不回显；环境变量 `SYSTEMONE_API_KEY` 优先。另可填写 Twitter Cookie 文件路径，并显示配置数据库路径与来源；配置无法读取时禁止保存。 |
-| 07 抓取设置 | 编辑通用网页抓取的 fallback 顺序（抓取链，`jina`/`exa`/`tavily`/`firecrawl` 的有序子集，可停用、恢复默认顺序）和单个后端时限（`scrape_backend_timeout`，默认 10 秒，立即保存）；查看站点抓取记忆（各后端成功/失败/拦截/超时、冷却与手动偏好），可为站点固定后端或按站点重置。Twitter/X 按域名固定使用专用抓取器，不受抓取链影响。 |
-| 08 Cookie 导入 | 用户显式确认后，把选定的 Twitter/X Cookie JSON 校验并复制到 `~/.multi-search/twitter-cookies.json`（0600），同时设置 `twitter_cookies_path`；删除只移除这份副本。原文件不修改也不删除，本页不显示 Cookie 内容。 |
+| 07 抓取设置 | 编辑通用网页抓取的 fallback 顺序（抓取链，`jina`/`exa`/`tavily`/`firecrawl` 的有序子集，可停用、恢复默认顺序）和单个后端时限（`scrape_backend_timeout`，默认 10 秒，立即保存）；查看站点抓取记忆（各后端成功/失败/拦截/超时、冷却与手动偏好），可为站点固定后端或按站点重置。插件声明的平台抓取器（目前只有 Twitter/X）按 URL 优先接管，不受抓取链影响。 |
+| 08 Cookie 导入 | 用户显式确认后，把选定的 Twitter/X Cookie JSON（支持 `{name: value}` 对象和浏览器插件导出的 Cookie 列表）校验并规整为 `{name: value}` 对象写入 `~/.multi-search/twitter-cookies.json`（0600），同时设置 `twitter_cookies_path`；删除只移除这份副本。原文件不修改也不删除，本页不显示 Cookie 内容。 |
 
 受管 CLI 与 Skill 都以“先校验、再写入”为前提：bundle 的信任锚是 `scripts/build_cli_bundle.py` 生成、由 `desktop/src-tauri/build.rs` 编译进二进制的 manifest SHA-256；Skill 以 `skills/multi-search/` 为唯一权威源，受管版本由打包内容哈希派生。桌面端只运行受管目录（验证通过时优先于 PATH 中的同名文件）或 PATH 中发现的 CLI，前端不能指定可执行路径；子进程只拿到非敏感的基础环境变量和本次所需的 key。取消/关闭只结束本次 Windows Job Object 归属的执行和子进程，独立终端 CLI 不受影响。
 
@@ -110,9 +110,7 @@ cd multi-search-skill
 multi-search --help
 ```
 
-Python 包依赖由 `pyproject.toml` 管理，不包含 MCP。CLI bundle 的锁定依赖（含 Twitter/X 所需 xkit 的依赖）在 `scripts/cli-bundle-requirements.txt`。
-
-> **XKit-py 当前已暂时停用。** `pyproject.toml` 里对 [XKit-py](https://github.com/inorilzy/xkit-py) 的依赖已注释掉，`uv.lock` 也随之重建，安装不再需要该私有仓库的读取权限。代价是 Twitter/X 搜索和推文抓取不可用，调用时会返回明确的「需要安装 xkit」错误，其他来源不受影响。要恢复时取消 `pyproject.toml` 中那行的注释并重新执行 `uv lock`。
+Python 包依赖由 `pyproject.toml` 管理（包含 PyPI `xkit-py==3.0.1`，随项目自动安装，无需私有仓库权限），不包含 MCP。CLI bundle 的锁定依赖（含 `xkit-py==3.0.1` 及其传递依赖哈希）在 `scripts/cli-bundle-requirements.txt`。
 
 从源码初始化时，在仓库根目录执行：
 
@@ -122,11 +120,9 @@ uv sync --locked
 .\multi_search_mcp\src\support\init.ps1
 ```
 
-恢复 XKit-py 时：项目固定安装 GitHub 提交 `c02ff46efd0264b4bc85968e3f5732561ffdbaf3` 的源码，因为 PyPI `xkit-py 2.6.3` 的 wheel 和 sdist 缺少 `twikit/client`，直接安装会导入失败。**该 GitHub 仓库是私有的，安装环境需 Git 和读取权限**；可先用有权限的账号执行 `gh auth login`、`gh auth setup-git`。
-
 `uv sync --locked` 会移除旧的 `twikit-ng`；这两个发行包共用 `twikit` 模块目录，不应混装。使用已有 pip 环境升级时，先执行 `python -m pip uninstall twikit-ng`，再执行 `python -m pip install .`。
 
-Twitter/X 除 cookies 外还需要 XKit-py（目前停用）。恢复后 XKit-py 首次请求会自动从 `x.com` 和 `abs.twimg.com` 获取运行参数，无需额外初始化命令或浏览器安装；网络连接失败、cookies 失效和限流会明确报错。
+Twitter/X 仍需要有效 cookies。`xkit-py` 随项目自动安装，首次请求会自动从 `x.com` 和 `abs.twimg.com` 获取运行参数，无需额外初始化命令或浏览器安装；网络连接失败、cookies 失效和限流会明确报错。安装依赖本身不代表搜索已通过在线验证。
 
 X 搜索只取得候选列表，返回 URL、标题、正文摘要和互动数据。统一去重、排序后，仅为最终入选的帖子调用 X 专用 scraper：通过 XKit `get_tweet_by_id()` 的 `.full_text` 读取正文，并加载最多 20 条评论（评论也读取 `.full_text`）。`x.com` / `twitter.com` 帖子链接可直接交给 `fetch_source`，无需先搜索；沿用同一份 Cookie，不切换到通用网页抓取器。正文进入统一缓存，后续短预览和 `read_source` 不会重新请求 X。旧版本的搜索片段缓存会在获取正文时重新抓取。
 
@@ -241,7 +237,7 @@ Key 有两个来源，CLI、`doctor` 和桌面端使用同一套判定：
 
 - 同一 provider 有多个环境变量时，按下面列表从左到右依次读取，**最后一个非空值生效**。例如同时设置 `BRAVE_SEARCH_API_KEY` 和 `BRAVE_API_KEY` 时使用 `BRAVE_API_KEY`；同时设置 `GITHUB_TOKEN` 和 `GH_TOKEN` 时使用 `GH_TOKEN`。
 - 生效顺序：环境变量（`env`）> `~/.multi-search/keys.json`（`keys_file`）。同一 provider 不跨来源合并：环境变量存在时不再读取文件，多 Key 轮换列表也不会拼接。
-- Twitter/X Cookie 只有文件模式：`TWITTER_COOKIES_PATH` > 配置中的 `twitter_cookies_path` > keys 文件中的 `twitter` 条目。桌面端“Cookie 导入”页把选定的 Cookie JSON 校验后复制到 `~/.multi-search/twitter-cookies.json`（0600）并写入 `twitter_cookies_path`；删除只移除这份副本。旧设置中的 `twitter_cookies_mode` 被忽略。协议见 [Cookie 协议](desktop/src-tauri/COOKIE-PROTOCOL.md)。
+- Twitter/X Cookie 只有文件模式：`TWITTER_COOKIES_PATH` > 配置中的 `twitter_cookies_path` > keys 文件中的 `twitter` 条目。Cookie 文件支持 `{name: value}` 对象、浏览器插件导出的 `[{name, value, domain?}]` Cookie 列表（及顶层无 `auth_token` 时的 `{"cookies": ...}` 包装）；列表只保留 `x.com` / `twitter.com` 域条目（同名时 `x.com` 优先）并规整为含 `auth_token` 与 `ct0` 的 `{name: value}` 对象。桌面端“Cookie 导入”页把选定的 Cookie JSON 校验并规整为 `{name: value}` 对象后写入 `~/.multi-search/twitter-cookies.json`（0600），同时写入 `twitter_cookies_path`；删除只移除这份副本。旧设置中的 `twitter_cookies_mode` 被忽略。协议见 [Cookie 协议](desktop/src-tauri/COOKIE-PROTOCOL.md)。
 
 ```text
 BRAVE_SEARCH_API_KEY / BRAVE_API_KEY
@@ -267,7 +263,7 @@ python -m multi_search_mcp.src.state.mark_exhausted <jina-key>
 
 ## 服务商余额与登录
 
-每个服务商由一个内置插件声明（`multi_search_mcp/src/plugins/`）：插件统一给出 id、展示名、Key 提供者、负责的搜索源与抓取通道、登录方式和余额查询。插件 id 与 keys.json 的条目名一致；当前只加载内置插件，不支持第三方或外部插件加载。字段映射见[术语表](docs/glossary.md#7-插件余额与登录)。
+每个服务商由一个内置插件声明（`multi_search_mcp/src/plugins/`）：插件统一给出 id、展示名、Key 提供者、负责的搜索源与抓取通道、可选的平台抓取器、登录方式和余额查询。插件 id 与 keys.json 的条目名一致；当前只加载内置插件，不支持第三方或外部插件加载。字段映射见[术语表](docs/glossary.md#7-插件余额与登录)。
 
 ### 账号
 
@@ -393,7 +389,7 @@ flowchart LR
 
 - 搜索阶段统一获取 RRF 最终前 15 条的正文；有效候选不足 15 条时全部获取。已有可用正文缓存时直接复用。
 - `scrape_top` / `scrape_per_source` 等已失效键已从请求 DTO 移除；示例配置只保留生效键。旧配置文件中的这些键会被忽略，并通过弃用警告（`FutureWarning`）提示。
-- 通用网页抓取按**有序抓取链**依次尝试：设置顶层 `scrape_backends` 数组决定 fallback 顺序，成员是抓取**通道**：`jina_key`（Jina Key）、`jina_anon`（Jina 匿名）、`exa`、`tavily`、`firecrawl_key`（Firecrawl Key）、`firecrawl_anon`（Firecrawl 匿名），重复项只保留首次。省略或 `null` 时使用默认 `["jina_key", "jina_anon", "exa", "tavily", "firecrawl_key", "firecrawl_anon"]`（有 Jina Key 时先用 Key，速度快但消耗付费额度），空数组或未知名称是配置错误。旧版本保存的 `jina`、`firecrawl` 仍然有效并保持原行为（Jina 先匿名、受阻再用 Key；Firecrawl 有 Key 用 Key、一把都没配才匿名），桌面端把它们显示成两个通道，重新保存后写成通道名。前一个失败才尝试下一个，最后一个也失败时返回错误。每个通道的一次调用（每把 key、每个匿名通道各算一次）最多等 `scrape_backend_timeout` 秒（默认 10，范围 1–60，超出是配置错误），超时就当失败、换下一个后端，避免一个卡住的后端用完 `scrape_timeout` 的整批时限。`fetch --backend` 只覆盖单次调用，不写回设置。Twitter/X 按域名固定使用专用抓取器，不进入抓取链。
+- 通用网页抓取按**有序抓取链**依次尝试：设置顶层 `scrape_backends` 数组决定 fallback 顺序，成员是抓取**通道**：`jina_key`（Jina Key）、`jina_anon`（Jina 匿名）、`exa`、`tavily`、`firecrawl_key`（Firecrawl Key）、`firecrawl_anon`（Firecrawl 匿名），重复项只保留首次。省略或 `null` 时使用默认 `["jina_key", "jina_anon", "exa", "tavily", "firecrawl_key", "firecrawl_anon"]`（有 Jina Key 时先用 Key，速度快但消耗付费额度），空数组或未知名称是配置错误。旧版本保存的 `jina`、`firecrawl` 仍然有效并保持原行为（Jina 先匿名、受阻再用 Key；Firecrawl 有 Key 用 Key、一把都没配才匿名），桌面端把它们显示成两个通道，重新保存后写成通道名。前一个失败才尝试下一个，最后一个也失败时返回错误。每个通道的一次调用（每把 key、每个匿名通道各算一次）最多等 `scrape_backend_timeout` 秒（默认 10，范围 1–60，超出是配置错误），超时就当失败、换下一个后端，避免一个卡住的后端用完 `scrape_timeout` 的整批时限。`fetch --backend` 只覆盖单次调用，不写回设置。插件声明的平台抓取器（目前只有 Twitter/X）按 URL 优先接管，不进入抓取链。
 - **站点抓取记忆**在抓取链之上调整单个站点的顺序：手动固定（`site set-preference`）的后端排到该站点最前；只有目标网站自身的失败（被拦截、目标超时、目标 4xx/5xx）让该后端进入 1 小时冷却并靠后，抓取服务自己的鉴权失败和整批时限耗尽只计统计、不冷却目标站点。成功/失败计数只作统计，不按历史成功率自动重排；内容很短但抓取成功的页面计为成功。`site stats`、`site set-preference` 与 `site reset` 都把网址规整成同一个站点键（忽略 userinfo 和端口，兼容 `site stats` 打印的带路径分组键）。
 - 默认链中：Key 通道（`jina_key`、`exa`、`tavily`、`firecrawl_key`）没有可用 key 时运行时跳过；配置了 Firecrawl key 但全部不可用时 `firecrawl_key` 明确报「Key 均不可用」，再交给后面的 `firecrawl_anon`。Firecrawl `/v2/scrape` 匿名通道是 IP 级免费日额度，且匿名并发很低（实测会返回 `CONCURRENCY_QUEUE_TIMEOUT`），所以默认排在最后。抓取知乎 URL 时仍会过滤“荒原页 / 登录墙”假正文。
 - Jina、Parallel、Exa、Tavily、Firecrawl 等带 key 的 provider/backend 走 SQLite key state：invalid 失败累加 strikes，无既存强状态时前两次进入 `transient_invalid`（15 分钟冷却），第三次升级为 `invalid`。invalid / rate_limit 失败保留已有 invalid、quota_exhausted、disabled；quota_exhausted 失败保留已有 invalid、disabled。rate_limit / quota_exhausted 清零 strikes；timeout/network/未分类失败只记录失败，不改状态、期限或 strikes；target 不写健康结果。success 受 `started_at` 因果门控：迟到成功不清除请求开始后新写入的状态与 strikes。`keys reset` 重置运行态但不解除 `manually_disabled`；当前没有专用的解除手动禁用命令。冷却默认 15 分钟，quota 恢复期默认 24 小时，期限到期只允许重试，不自动改写 status。从未使用过的 key 优先，其次按最久未用（LRU）；`reserve()` 在写事务内复核健康、选取候选并更新使用计数，不是独占租约。精确状态转换见 [术语表](docs/glossary.md#5-key-与状态)。
@@ -486,7 +482,7 @@ JSON 配置支持 `disabled_sources`（默认为 `[]`）用来全局关闭某些
 
 `scrape_url` tool 用于单独抓取一个 URL，支持 `backends`、`scrape_chars`、`scrape_timeout`、`use_state` 等参数；默认正文输出上限同为 1200 字符，可通过 `scrape_chars` 覆盖。
 
-四个通用抓取后端（Jina、Exa、Tavily、Firecrawl）及 Twitter/X 专用适配器在共享入口统一输出：
+四个通用抓取后端（Jina、Exa、Tavily、Firecrawl）及插件声明的平台抓取器（目前只有 Twitter/X）在共享入口统一输出：
 
 | 字段 | 含义 |
 |---|---|
@@ -606,7 +602,7 @@ GitHub Actions（`.github/workflows/test.yml`）在每次 push / PR 上运行：
 
 ### 为什么结果里没有 Twitter/X？
 
-Twitter/X 需要 XKit-py（当前在 `pyproject.toml` 中注释停用，见上文“快速开始”）和含 `auth_token` 与 `ct0` 的 Cookie。检查 `TWITTER_COOKIES_PATH`、设置中的 `twitter_cookies_path`（桌面端“Cookie 导入”会写入）或 `~/.multi-search/keys.json` 中的 `twitter` 字段。源码直接运行时先执行 `python -m pip install -e .`。
+Twitter/X 需要 `xkit-py==3.0.1`（随项目自动安装）和含 `auth_token` 与 `ct0` 的有效 Cookie（支持 `{name: value}` 对象或浏览器插件导出的 Cookie 列表）。检查 `TWITTER_COOKIES_PATH`、设置中的 `twitter_cookies_path`（桌面端“Cookie 导入”会写入）或 `~/.multi-search/keys.json` 中的 `twitter` 字段。源码直接运行时先执行 `uv sync --locked` 或 `python -m pip install -e .`。
 
 ### 抓取正文太慢怎么办？
 
