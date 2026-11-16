@@ -18,7 +18,7 @@ export async function mountCookies(root, api, { number = '07' } = {}) {
       <p class="status-text" data-cookie-status role="status" aria-live="polite">正在读取 Cookie 状态…</p>
       <button type="button" data-cookie-refresh>刷新状态</button></div>
     <p class="note" data-cookie-configured></p>
-    <p class="note">Cookie 以明文保存在 ${MANAGED_FILE}（仅当前用户可读写）。文件需要包含 auth_token 与 ct0。</p>
+    <p class="note">Cookie 以明文保存在 ${MANAGED_FILE}（仅当前用户可读写）。文件需要包含 auth_token 与 ct0，支持浏览器插件导出的 Cookie 列表。</p>
     <label class="field"><span>待导入的 Cookie 文件路径</span><input data-cookie-path type="text" autocomplete="off" spellcheck="false" placeholder="例如 D:/secure/twitter-cookies.json"></label>
     <div class="run-controls form-actions"><button type="button" class="primary" data-cookie-import disabled>导入 Cookie</button><button type="button" class="danger-outline" data-cookie-delete disabled>删除</button></div>
     <p class="error-message" data-cookie-error role="alert"></p><div data-cookie-confirm></div>
