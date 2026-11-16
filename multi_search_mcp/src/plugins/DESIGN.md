@@ -29,6 +29,34 @@ only; entry points and external plugin loading were rejected as out of scope.
   support/backend imports need declarations before the dispatcher is loaded.
   The historical `scrape.scrape.ScrapeBackendSpec` import remains available.
 
+## Platform scrapers
+
+`ProviderPlugin.platform_scraper` is `None` or a frozen `PlatformScraperSpec`:
+a dedicated scraper that owns every URL it matches, ahead of the scrape chain.
+Its fields are `name` (the via/backend/site-memory scraper name), `matches(url)`
+(a pure URL test with no DNS or network), `validate(url)` (returns the safe URL
+or raises `UrlSecurityError`/`ValueError`), `scrape(url, credential, *, timeout,
+deadline)` (returns a raw scrape result), `credential_entries` (runtime key
+names that affect the body, in lookup priority order), `cache_scope_prefix`
+and `excludes_prefetched_body=True` (search-provided bodies for these URLs are
+never reused). Only Twitter/X declares one: `name="twitter"`, entries
+`twitter_cookies_path`, `twitter`, `twitter_cookies`, and prefix
+`twitter-detail-v1:`, matching the previous literal values.
+
+`platform_scraper_for(url)` returns the first matching declaration in
+`builtin_plugins()` order, or `None`. It reads the registry on every call and
+keeps no cache, like the other registry helpers. Callers query it instead of
+importing `scrapers.twitter` or writing Twitter constants.
+
+The implementation stays in `scrape/scrapers/twitter.py`; the declaration's
+lambdas import that module and read `is_twitter_url`, `validate_twitter_url`
+and `scrape_url_twitter` at call time. The reasons match `search_specs`:
+existing tests patch those historical symbols, and declarations must not import
+`scrape.scrape` while support/backend modules load. Moving the functions into
+the plugin, or binding them at import time, was rejected for those reasons.
+A generic credential parameter replaces the `cookies=` keyword in the spec so
+another platform can declare its own credential without a new field.
+
 ## Balance and auth extensions
 
 `AuthMethod(type, label, credential, purpose="search_key")` is a frozen

@@ -1,5 +1,13 @@
 """Twitter / X provider declaration."""
-from ..base import AuthMethod, ProviderPlugin
+from ..base import AuthMethod, PlatformScraperSpec, ProviderPlugin
+
+
+def _scraper():
+    # Late import: tests patch these historical symbols, and this declaration
+    # must not pull in the scrape package at import time.
+    from ...scrape.scrapers import twitter
+
+    return twitter
 
 
 def search_specs():
@@ -31,4 +39,14 @@ PLUGIN = ProviderPlugin(
         AuthMethod("api", "Cookie 凭据", "twitter"),
     ),
     balance_note='Twitter / X 仅支持 Cookie 登录，搜索无余额查询接口。',
+    platform_scraper=PlatformScraperSpec(
+        name='twitter',
+        matches=lambda url: _scraper().is_twitter_url(url),
+        validate=lambda url: _scraper().validate_twitter_url(url),
+        scrape=lambda url, credential, *, timeout, deadline: _scraper().scrape_url_twitter(
+            url, cookies=credential, timeout=timeout, deadline=deadline,
+        ),
+        credential_entries=('twitter_cookies_path', 'twitter', 'twitter_cookies'),
+        cache_scope_prefix='twitter-detail-v1:',
+    ),
 )

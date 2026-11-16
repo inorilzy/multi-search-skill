@@ -1,5 +1,5 @@
 """Deterministic built-in declarations; no discovery or external loading."""
-from .base import ProviderPlugin, ScrapeBackendSpec
+from .base import PlatformScraperSpec, ProviderPlugin, ScrapeBackendSpec
 from .builtin import (
     baidu,
     brave,
@@ -45,3 +45,12 @@ def builtin_scrape_backends(*, legacy: bool = False) -> tuple[ScrapeBackendSpec,
         if bool(spec.legacy_channels) == legacy
     )
     return tuple(sorted(specs, key=lambda spec: spec.order))
+
+
+def platform_scraper_for(url: str) -> PlatformScraperSpec | None:
+    """Return the first platform scraper, in plugin order, that owns ``url``."""
+    for plugin in builtin_plugins():
+        spec = plugin.platform_scraper
+        if spec is not None and spec.matches(url):
+            return spec
+    return None

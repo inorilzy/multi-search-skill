@@ -88,6 +88,26 @@ class ScrapeBackendSpec:
 
 
 @dataclass(frozen=True)
+class PlatformScraperSpec:
+    """A dedicated scraper that owns every URL it matches, ahead of the scrape chain.
+
+    ``matches`` is a pure URL test (no DNS or network). ``validate`` returns the
+    safe URL or raises ``UrlSecurityError``/``ValueError``. ``scrape`` is called
+    as ``(url, credential, *, timeout, deadline)`` and returns a raw scrape
+    result. ``credential_entries`` lists the runtime key names that affect the
+    body, in lookup priority order, and scope the cache with ``cache_scope_prefix``.
+    """
+
+    name: str
+    matches: Callable[[str], bool]
+    validate: Callable[[str], str]
+    scrape: Callable[..., dict]
+    credential_entries: tuple[str, ...]
+    cache_scope_prefix: str
+    excludes_prefetched_body: bool = True
+
+
+@dataclass(frozen=True)
 class ProviderPlugin:
     id: str
     label: str
@@ -105,6 +125,7 @@ class ProviderPlugin:
     balance_fallback_credential: str | None = None
     search_specs: Callable[[], tuple[ProviderSpec, ...]] | None = None
     scrape_backends: tuple[ScrapeBackendSpec, ...] = ()
+    platform_scraper: PlatformScraperSpec | None = None
 
     def __post_init__(self) -> None:
         if self.balance_credential is None:
