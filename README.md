@@ -301,7 +301,7 @@ python -m multi_search_mcp.src.state.mark_exhausted <jina-key>
 | GitHub | `github` | 支持 | `rate_limit` 的 `search` 与 `code_search`，单位 requests/hour；不带 token 也能查询。 |
 | Hacker News | `hackernews` | 不支持 | 匿名 Hacker News 搜索无配额查询接口。 |
 | Stack Exchange | `stackexchange` | 支持（被动） | 读取上次成功搜索记录的每日配额；没有记录时提示「搜索一次后显示」。 |
-| Twitter / X | `twitter` | 不支持 | 仅支持 Cookie 登录，搜索无余额查询接口。 |
+| Twitter / X | `twitter` | 不支持 | 仅支持 Cookie 登录。可用 Chrome 登录（需在 chrome://inspect/#remote-debugging 打开远程调试共享），会话卡片仅显示指纹，不显示明文；X 网页会话没有 refresh token，失效需重新登录。使用 `multi-search session status twitter [--verify]` 检查状态。 |
 | Jina AI | `jina` | 支持 | `wallet.total_balance`，单位 tokens；来自 Jina dashboard 的非公开接口，可能随时变化。 |
 
 桌面端在 Brave / Exa 的服务商详情里提供「用 Chrome 登录」，复用平时的 Chrome 与已有登录。在 Chrome 144+ 的 `chrome://inspect/#remote-debugging` 开启会话共享，并允许应用连接后，应用在同一个 Chrome 中打开服务商页面，仅读取该服务商 URL 的 Cookie。通过额度接口验证后，凭据保存到仅当前用户可读写的 `~/.multi-search/oauth.json`，与搜索 Key 分开；之后查询不需要保持 Chrome 连接。Chrome 的调试授权覆盖整个 profile，URL 范围限制由本应用执行；登录完成即断开连接，保留 Chrome 和标签页。默认连接 `127.0.0.1:9222`；Chrome 页面显示其他端口时，可用 `MULTI_SEARCH_CHROME_DEBUG_PORT` 指定。不会读取 Chrome 的 Cookies 数据库、钥匙串或受保护的 profile 文件，也不依赖浏览器扩展。服务端拒绝凭据时可再次从 Chrome 同步；这不是供应商签发的 OAuth refresh token。两个 dashboard 来源都是非公开接口，改版时可能暂时不可用。也可分别用进程环境变量 `BRAVE_DASHBOARD_COOKIE` / `EXA_DASHBOARD_COOKIE` 覆盖登录凭据；不要将 Cookie 放进命令参数、日志或版本控制。

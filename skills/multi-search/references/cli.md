@@ -85,6 +85,22 @@ plus verbatim excerpts with `start` / `end` positions. The main Agent judges
 the excerpts and uses `read` with `--offset` / `--limit` to spot-check a
 slice; it does not fetch full bodies itself.
 
+## Twitter/X session management
+
+Twitter/X supports Chrome-based session capture and status verification:
+
+```sh
+# Login using a shared session from a browser tab
+multi-search login twitter --method chrome
+
+# Check the status of the current Twitter/X session
+multi-search session status twitter
+# Verify the session credentials
+multi-search session status twitter --verify
+```
+
+The `session status` command reports the authenticated Twitter user (`@handle` and display name), the session validation status (valid/invalid/unverified), the login source (Chrome login / file import / environment variable), the fingerprint of `auth_token` and `ct0`, and the expiration time. `session status twitter --verify` triggers an active connectivity check with the XKit Twitter client.
+
 ```sh
 multi-search doctor --no-keys --format human
 multi-search search --source hackernews --count 3 --format json -- 'Python TaskGroup cancellation'
