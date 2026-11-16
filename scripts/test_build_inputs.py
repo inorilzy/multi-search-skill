@@ -258,22 +258,28 @@ class ReleaseWiring(unittest.TestCase):
     def test_release_cli_requires_a_locked_archive_and_a_wheel_hash(self):
         release = Path(__file__).resolve().parent / "build_cli_release.py"
         result = subprocess.run([sys.executable, str(release), "--python-tree", "x", "--wheel", "w",
-                                 "--xkit-source", "k", "--version", "0.4.0"], capture_output=True, text=True)
+                                 "--version", "0.4.0"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 2, "an arbitrary --python-tree is no longer accepted")
         self.assertIn("--python-archive", result.stderr)
         self.assertIn("--wheel-sha256", result.stderr)
+        rejected = subprocess.run([sys.executable, str(release), "--python-archive", "a", "--wheel", "w",
+                                   "--wheel-sha256", "0" * 64, "--xkit-source", "k", "--version", "0.4.0"],
+                                  capture_output=True, text=True)
+        self.assertEqual(rejected.returncode, 2, "--xkit-source flag is removed")
+        self.assertIn("unrecognized arguments: --xkit-source", rejected.stderr)
         for target in ("windows", "macos", "linux"):
             listed = subprocess.run([sys.executable, str(release), "--target", target, "--help"],
                                     capture_output=True, text=True)
             self.assertEqual(listed.returncode, 0, target)
+            self.assertNotIn("--xkit-source", listed.stdout)
 
-    def test_release_workflow_matches_the_xkit_disabled_contract_and_per_target_lock(self):
+    def test_release_workflow_uses_hashed_xkit_and_per_target_lock(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "release.yml")
         text = workflow.read_text(encoding="utf-8")
         self.assertNotIn("--xkit-source", text,
-                         "build_cli_release.py refuses --xkit-source, so the release would fail")
+                         "build_cli_release.py does not accept --xkit-source")
         self.assertNotIn("XKIT_SOURCE", text,
-                         "a required xkit checkout is a build-time dependency that no longer exists")
+                         "xkit-py is installed via cli-bundle-requirements.txt, not a source checkout")
         self.assertIn("lock.targets.windows.python", text,
                       "the lock is per-target; lock.python.url no longer exists")
         self.assertIn("$python.url", text)

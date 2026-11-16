@@ -16,8 +16,8 @@ nodes, hard links and external links are refused before a single byte is written
 inside the archive are allowed only when they resolve to another internal archive member — they are
 then materialised as regular files so the bundle contains no links for the installer to reject.
 
-Third-party Python dependencies stay under ``--require-hashes`` in ``cli-bundle-requirements.txt``.
-The xkit-py input is verified by its author separately and is out of scope here.
+Third-party Python dependencies (including ``xkit-py``) stay under ``--require-hashes`` in
+``cli-bundle-requirements.txt``.
 """
 from __future__ import annotations
 

@@ -1,8 +1,8 @@
 name: Signed Windows release
 
 # Builds the signed desktop installer. Manual only: it needs the signing secrets.
-# xkit-py is deliberately disabled in pyproject.toml for this release, so the workflow must not
-# require an xkit checkout or pass an xkit source flag (build_cli_release.py refuses one).
+# xkit-py is installed from PyPI via cli-bundle-requirements.txt (--require-hashes),
+# so the workflow does not need an xkit checkout or source flag.
 on:
   workflow_dispatch:
     inputs:

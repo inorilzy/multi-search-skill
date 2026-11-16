@@ -44,18 +44,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Check out the complete pinned XKit source
-        # Private repository: configure a read-only token for xkit-py.
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: inorilzy/xkit-py
-          ref: c02ff46efd0264b4bc85968e3f5732561ffdbaf3
-          path: .xkit-source
-          token: ${{ secrets.XKIT_READ_TOKEN }}
-          persist-credentials: false
-      - name: Install the CLI and XKit
-        run: python -m pip install . ./.xkit-source
-      - name: Require the optional dependency before running Twitter tests
+      - name: Install the CLI and XKit from PyPI
+        run: python -m pip install .
+      - name: Require XKit before running Twitter tests
         # Fail on a missing/incomplete package instead of accepting skipped tests.
         run: python -c "from xkit import Client; from twikit.tweet import Tweet"
       - name: Run Twitter scraper tests

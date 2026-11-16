@@ -111,18 +111,13 @@ def _uv_install(args: list[str], site: Path, what: str, platform_tag: str) -> No
         raise BundleError(f"offline install of {what} failed: {result.stderr.strip()[-400:]}")
 
 
-def install_runtime(runtime: Path, requirements: Path, wheel: Path, xkit_source: Path | None,
-                    target: str = "windows") -> None:
-    """Populate the runtime's site-packages offline: pinned hashed deps, the project wheel, optional xkit-py.
+def install_runtime(runtime: Path, requirements: Path, wheel: Path, target: str = "windows") -> None:
+    """Populate the runtime's site-packages offline: pinned hashed deps and the project wheel.
 
     Only site-packages is rebuilt; the verified CPython (python.exe/python3.12, stdlib) is kept.
-    The wheel's hash is checked by the caller before this runs; xkit-py is verified by its author
-    separately. ``xkit_source`` is optional while the xkit dependency is disabled: without it the
-    bundle keeps working everywhere except Twitter/X, which reports its own installation error
-    at runtime.
+    The wheel's hash is checked by the caller before this runs; third-party dependencies including
+    xkit-py are verified under ``--require-hashes`` in ``cli-bundle-requirements.txt``.
     """
-    if xkit_source is not None:
-        raise BundleError("xkit is disabled for this build; do not pass --xkit-source")
     required = ((requirements, "pinned requirements"), (wheel, "project wheel"))
     for path, label in required:
         if not path.exists():
@@ -152,8 +147,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wheel", type=Path, required=True, help="built multi_search_mcp wheel")
     parser.add_argument("--wheel-sha256", required=True,
                         help="SHA-256 of --wheel, recorded by the pipeline step that built it")
-    parser.add_argument("--xkit-source", type=Path, default=None,
-                        help="disabled: xkit must not be added to this build")
     parser.add_argument("--version", required=True)
     parser.add_argument("--work", type=Path, default=None,
                         help="isolated work dir (default dist/<target>-cli-release-work)")
@@ -177,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
         if runtime.exists():
             shutil.rmtree(runtime)
         extract_python(options.python_archive, runtime, lock, target=options.target)
-        install_runtime(runtime, REQUIREMENTS, options.wheel, options.xkit_source, target=options.target)
+        install_runtime(runtime, REQUIREMENTS, options.wheel, target=options.target)
         staging = work / "staging"
         if staging.exists():
             shutil.rmtree(staging)

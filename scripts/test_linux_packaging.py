@@ -140,7 +140,7 @@ class LinuxPackaging(unittest.TestCase):
         requirements.touch()
         wheel.touch()
         with self.assertRaisesRegex(BundleError, "unknown bundle target"):
-            release.install_runtime(self.root / "runtime", requirements, wheel, None, target="plan9")
+            release.install_runtime(self.root / "runtime", requirements, wheel, target="plan9")
         self.assertFalse((self.root / "runtime").exists())
 
 
