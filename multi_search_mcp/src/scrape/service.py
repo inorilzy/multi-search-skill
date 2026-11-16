@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+from ..plugins.registry import platform_scraper_for
 from ..state import runtime
 from ..state.key_state import BasicKeyManager, SQLiteKeyManager
 from ..state.keys import jina_config_keys
@@ -16,7 +17,6 @@ from ..support.models import normalize_scrape_result
 from ..support.requests import ScrapeRequest
 from ..support.backends import ACCEPTED_BACKENDS, DEFAULT_SCRAPE_CHAIN
 from .scrape import scrape_url_smart
-from .scrapers.twitter import is_twitter_url
 
 
 def configured_scrape_backends(config: dict | None) -> tuple[str, ...]:
@@ -102,6 +102,14 @@ def run_scrape_raw(
     firecrawl_configured = any(
         firecrawl_config if isinstance(firecrawl_config, list) else [firecrawl_config]
     )
+    platform_spec = platform_scraper_for(request.url)
+    platform_kwargs = (
+        {"twitter_cookies": next(
+            (runtime_keys[entry] for entry in platform_spec.credential_entries if runtime_keys.get(entry)),
+            "",
+        )}
+        if platform_spec is not None else {}
+    )
     result = scraper_fn(
         request.url,
         timeout=timeout,
@@ -131,11 +139,7 @@ def run_scrape_raw(
         site_memory=site_memory,
         key_manager=key_manager,
         scrape_chars=scrape_chars,
-        **({"twitter_cookies": (
-            runtime_keys.get("twitter_cookies_path")
-            or runtime_keys.get("twitter")
-            or runtime_keys.get("twitter_cookies", "")
-        )} if is_twitter_url(request.url) else {}),
+        **platform_kwargs,
     )
     result = normalize_scrape_result(result, url=request.url)
     return result, site_memory.consume_updates() if site_memory else [], scrape_chars

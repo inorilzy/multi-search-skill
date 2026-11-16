@@ -1,14 +1,23 @@
 """Behavioral regressions reproduced during the 2026-09-05 architecture audit."""
+import ast
+import os
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from multi_search_mcp.src import service
+from multi_search_mcp.src.plugins import registry as plugin_registry
+from multi_search_mcp.src.plugins.base import PlatformScraperSpec, ProviderPlugin
+from multi_search_mcp.src.scrape.fetch import _scope_keys
+from multi_search_mcp.src.scrape.scrape import uses_delegated_backends
+from multi_search_mcp.src.scrape.service import run_scrape_raw
 from multi_search_mcp.src.search.search_runner import ProviderSpec
 from multi_search_mcp.src.state.content_store import ContentStore, DEFAULT_MAX_OBJECT_BYTES
 from multi_search_mcp.src.state.source_registry import SourceRegistry
 from multi_search_mcp.src.state.state_store import StateStore
+from multi_search_mcp.src.support.requests import ScrapeRequest
 
 class ContentFlowRegressionTests(unittest.TestCase):
     def setUp(self):
@@ -141,6 +150,132 @@ class SourceRegistryLifecycleRegressionTests(unittest.TestCase):
             current.register("new", [{"source_id": "new", "url": "https://evidence.example/new"}])
             rows = store.rows("SELECT source_id FROM search_sources ORDER BY source_id")
             self.assertEqual([row["source_id"] for row in rows], ["live", "new"])
+
+
+_CALL_SITE_PATHS = (
+    "multi_search_mcp/src/scrape/scrape.py",
+    "multi_search_mcp/src/scrape/fetch.py",
+    "multi_search_mcp/src/scrape/service.py",
+    "multi_search_mcp/src/search/candidates.py",
+)
+
+
+def _imports_twitter_scraper(source: str, filename: str) -> bool:
+    tree = ast.parse(source, filename=filename)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if "scrapers.twitter" in module:
+                return True
+            if module.endswith("scrapers") and any(alias.name == "twitter" for alias in node.names):
+                return True
+        elif isinstance(node, ast.Import):
+            if any("scrapers.twitter" in alias.name for alias in node.names):
+                return True
+    return False
+
+
+class PlatformScraperArchitectureTests(unittest.TestCase):
+    def test_call_sites_do_not_import_twitter_scraper_or_hardcode_scope_prefix(self):
+        root = Path(__file__).resolve().parents[1]
+        for rel_path in _CALL_SITE_PATHS:
+            path = root / rel_path
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(file=rel_path):
+                self.assertFalse(
+                    _imports_twitter_scraper(text, rel_path),
+                    f"{rel_path} must query plugins.registry instead of importing scrapers.twitter",
+                )
+                self.assertNotIn(
+                    "twitter-detail-v1:",
+                    text,
+                    f"{rel_path} must read cache_scope_prefix from PlatformScraperSpec",
+                )
+
+    def test_call_sites_dispatch_through_platform_scraper_registry(self):
+        seen = []
+
+        def fake_scrape(url, credential, *, timeout, deadline):
+            seen.append((url, credential, timeout, deadline))
+            return {"url": url, "markdown": "platform body", "via": "custom_platform"}
+
+        custom_plugin = ProviderPlugin(
+            id="custom_platform",
+            label="Custom Platform",
+            key_provider=None,
+            platform_scraper=PlatformScraperSpec(
+                name="custom_platform",
+                matches=lambda url: url.startswith("https://platform.example/"),
+                validate=lambda url: url.strip(),
+                scrape=fake_scrape,
+                credential_entries=("custom_primary", "custom_fallback"),
+                cache_scope_prefix="custom-detail-v1:",
+                excludes_prefetched_body=True,
+            ),
+        )
+        plugins = plugin_registry.builtin_plugins() + (custom_plugin,)
+        with (
+            TemporaryDirectory() as tmp,
+            mock.patch.dict(os.environ, {"HOME": tmp, "USERPROFILE": tmp}),
+            mock.patch.object(plugin_registry, "builtin_plugins", return_value=plugins),
+        ):
+            store = StateStore(Path(tmp) / "state.sqlite")
+            url = "https://platform.example/post/42"
+            self.assertFalse(uses_delegated_backends(url, ["exa"]))
+
+            raw, _updates, _chars = run_scrape_raw(
+                ScrapeRequest(url=url),
+                state_store=store,
+                keys={"custom_primary": "", "custom_fallback": "cred-2"},
+                config={},
+            )
+            self.assertEqual(raw["via"], "custom_platform")
+            self.assertEqual(seen[0][:2], (url, "cred-2"))
+
+            scoped = _scope_keys(
+                {"custom_primary": "p1", "custom_fallback": "p2", "unrelated": "x"},
+                ["unknown_source_id", "custom_platform"],
+                [],
+            )
+            self.assertEqual(scoped, {"custom_primary": "p1", "custom_fallback": "p2"})
+
+            provider = ProviderSpec(
+                name="baidu",
+                public_name="baidu",
+                call=lambda *_args: [{
+                    "source": "baidu",
+                    "title": "Platform post",
+                    "url": url,
+                    "description": "excerpt",
+                    "scraped_content": "prefetched generic body",
+                    "content_kind": "body",
+                }],
+            )
+            prefetched = {}
+            search_res = service.run_search_candidates(
+                service.SearchWebRequest("platform", sources=["baidu"], count=1),
+                providers={"baidu": provider},
+                keys={},
+                config={},
+                state_store=store,
+                prefetched_bodies=prefetched,
+            )
+            source_id = search_res["results"][0]["source_id"]
+            self.assertEqual(prefetched, {})
+            self.assertIsNone(ContentStore(store).get(source_id))
+
+            fetched = service.run_fetch_source(
+                service.FetchSourceRequest(source_id=source_id),
+                state_store=store,
+                keys={"custom_fallback": "cred-2"},
+                config={},
+            )
+            self.assertEqual(fetched["backend"], "custom_platform")
+            self.assertEqual(fetched["body"], "platform body")
+            self.assertTrue(
+                ContentStore(store).get(source_id)["cache_scope"].startswith("custom-detail-v1:")
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

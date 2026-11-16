@@ -12,12 +12,12 @@ import time
 import uuid
 from collections.abc import Callable
 
+from ..plugins.registry import platform_scraper_for
 from ..state import runtime
 from ..state.content_store import ContentStore, ContentStoreError, ContentTooLargeError
 from ..state.key_state import BasicKeyManager, SQLiteKeyManager, classify_error, summarize_status_rows
 from ..state.source_registry import SourceRegistry
 from ..state.state_store import StateStore
-from ..scrape.scrapers.twitter import is_twitter_url
 from ..support import debug_log
 from ..support.concurrency import BoundedDaemonExecutor
 from ..support.config import config_list
@@ -257,9 +257,8 @@ def run_search_candidates(
             body = search_content(row).body
             if not body or not row.get("url") or row.get("error"):
                 continue
-            # X details and replies must come from the authenticated scraper,
-            # including X links discovered by a generic search provider.
-            if is_twitter_url(str(row["url"])):
+            # Dedicated platform scrapers must not reuse search-provided bodies.
+            if (platform_spec := platform_scraper_for(str(row["url"]))) is not None and platform_spec.excludes_prefetched_body:
                 continue
             url = canonicalize_url(str(row["url"]))
             candidate = (-len(body), str(row.get("source") or ""), body)
