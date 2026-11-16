@@ -1,0 +1,25 @@
+{
+  "url": "https://x.com",
+  "cookies": [
+    {
+      "name": "auth_token",
+      "value": "fixture-wrapped-list-auth-0003",
+      "domain": ".x.com"
+    },
+    {
+      "name": "ct0",
+      "value": "fixture-wrapped-twitter-ct0-0003",
+      "domain": ".twitter.com"
+    },
+    {
+      "name": "ct0",
+      "value": "fixture-wrapped-x-ct0-0003",
+      "domain": "x.com"
+    },
+    {
+      "name": "unrelated",
+      "value": "fixture-wrapped-dropped-0003",
+      "domain": ".example.com"
+    }
+  ]
+}

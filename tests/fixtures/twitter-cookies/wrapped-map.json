@@ -1,0 +1,8 @@
+{
+  "url": "https://x.com",
+  "cookies": {
+    "auth_token": "fixture-wrapped-map-auth-0004",
+    "ct0": "fixture-wrapped-map-ct0-0004",
+    "guest_id": "v1%3A0000000004"
+  }
+}
