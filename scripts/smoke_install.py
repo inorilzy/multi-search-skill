@@ -20,10 +20,8 @@ import json
 from pathlib import Path
 import multi_search_mcp
 
-try:
-    from xkit import Client
-except ImportError:  # xkit-py is optional while the private dependency is disabled
-    Client = None
+from twikit.tweet import Tweet
+from xkit import Client
 
 module_path = Path(multi_search_mcp.__file__).resolve()
 assert "site-packages" in module_path.parts, module_path
@@ -33,20 +31,20 @@ metadata = importlib.metadata.distribution("multi-search-mcp")
 entries = {entry.name: entry.value for entry in metadata.entry_points if entry.group == "console_scripts"}
 assert entries == {"multi-search": "multi_search_mcp.cli:entrypoint"}, entries
 assert not any(requirement.lower().startswith("mcp") for requirement in metadata.requires or [])
-xkit_version = None
-if Client is not None:
-    try:
-        importlib.metadata.distribution("twikit-ng")
-    except importlib.metadata.PackageNotFoundError:
-        pass
-    else:
-        raise AssertionError("twikit-ng and xkit-py must not share the installed twikit namespace")
-    client = Client("en-US", timeout=1)
-    client.set_cookies({"auth_token": "installation-fixture", "ct0": "installation-fixture"})
-    assert callable(client.search_tweet) and callable(client.get_tweet_by_id)
-    import asyncio
-    asyncio.run(client.http.aclose())
-    xkit_version = importlib.metadata.version("xkit-py")
+try:
+    importlib.metadata.distribution("twikit-ng")
+except importlib.metadata.PackageNotFoundError:
+    pass
+else:
+    raise AssertionError("twikit-ng and xkit-py must not share the installed twikit namespace")
+assert callable(Tweet)
+client = Client("en-US", timeout=1)
+client.set_cookies({"auth_token": "installation-fixture", "ct0": "installation-fixture"})
+assert callable(client.search_tweet) and callable(client.get_tweet_by_id)
+import asyncio
+asyncio.run(client.http.aclose())
+xkit_version = importlib.metadata.version("xkit-py")
+assert xkit_version == "3.0.1", xkit_version
 print(json.dumps({"version": metadata.version, "xkit_version": xkit_version,
                   "module_path": str(module_path), "console_scripts": entries, "mcp_installed": False}))
 '''

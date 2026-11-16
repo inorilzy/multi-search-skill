@@ -4,10 +4,7 @@ version = "0.4.2"
 description = "On-demand aggregated search CLI and shared Core for the multi-search skill."
 requires-python = ">=3.10"
 dependencies = [
-    # Temporarily disabled: xkit-py is a private repository and installs need read access.
-    # Twitter/X degrades to an explicit "install xkit" error while this is commented out.
-    # PyPI 2.6.3 omits twikit/client; use the complete, pinned upstream source.
-    # "xkit-py @ git+https://github.com/inorilzy/xkit-py.git@c02ff46efd0264b4bc85968e3f5732561ffdbaf3",
+    "xkit-py==3.0.1",
 ]
 
 [project.scripts]

@@ -8,17 +8,18 @@ class TestCoverageRegressionTests(unittest.TestCase):
     def setUp(self):
         self.jobs = _jobs(TEST_WORKFLOW.read_text(encoding="utf-8"))
 
-    def test_twitter_job_installs_pinned_xkit_and_requires_import_before_tests(self):
+    def test_twitter_job_installs_xkit_from_pypi_and_requires_import_before_tests(self):
         job = self.jobs.get("python-twitter", "")
         self.assertIn("runs-on: ubuntu-latest", job)
-        self.assertIn("repository: inorilzy/xkit-py", job)
-        self.assertIn("ref: c02ff46efd0264b4bc85968e3f5732561ffdbaf3", job)
-        self.assertIn("token: ${{ secrets.XKIT_READ_TOKEN }}", job)
-        self.assertIn("persist-credentials: false", job)
+        self.assertNotIn("inorilzy/xkit-py", job)
+        self.assertNotIn("XKIT_READ_TOKEN", job)
+        self.assertNotIn(".xkit-source", job)
         commands = _commands(job)
-        self.assertIn("python -m pip install . ./.xkit-source", commands)
+        self.assertIn("python -m pip install .", commands)
         self.assertIn("from xkit import Client; from twikit.tweet import Tweet", commands)
         self.assertIn("python -m unittest tests.test_twitter_scraper -v", commands)
+        self.assertLess(commands.index("python -m pip install ."),
+                        commands.index("from xkit import Client"))
         self.assertLess(commands.index("from xkit import Client"),
                         commands.index("python -m unittest"))
         self.assertNotIn("continue-on-error:", job)

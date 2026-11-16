@@ -262,17 +262,15 @@ def _write(case: unittest.TestCase, data: bytes) -> Path:
 
 
 class MacosSitePackages(unittest.TestCase):
-    def test_xkit_source_is_refused_for_this_build(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            req = root / "req.txt"
-            req.write_text("")
-            wheel = root / "w.whl"
-            wheel.write_bytes(b"w")
-            xkit = root / "xkit"
-            xkit.mkdir()
-            with self.assertRaisesRegex(BundleError, "xkit"):
-                install_runtime(root / "rt", req, wheel, xkit, target="macos")
+    def test_bundle_requirements_pin_xkit_with_hashes_and_cli_drops_xkit_source(self):
+        requirements = (Path(__file__).resolve().parent / "cli-bundle-requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("xkit-py==3.0.1 \\\n", requirements)
+        self.assertIn("--hash=sha256:090f35a4d5ea79714011207b9a2dabf240f9a72e9b56144aef35dce5a2b86075", requirements)
+        self.assertIn("--hash=sha256:4b14dbcb3b37ff6aac16c010f5bbabd6be8c41bd21823c87e012a3a28f3ee0d9", requirements)
+        release = Path(__file__).resolve().parent / "build_cli_release.py"
+        result = subprocess.run([sys.executable, str(release), "--help"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--xkit-source", result.stdout)
 
     def test_macos_site_packages_lives_under_lib_python312(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -289,7 +287,7 @@ class MacosSitePackages(unittest.TestCase):
             original = build_cli_release._uv_install
             build_cli_release._uv_install = lambda args, site_arg, what, platform: calls.append((args, site_arg, platform))
             try:
-                install_runtime(runtime, req, wheel, None, target="macos")
+                install_runtime(runtime, req, wheel, target="macos")
             finally:
                 build_cli_release._uv_install = original
             self.assertEqual(len(calls), 2)
