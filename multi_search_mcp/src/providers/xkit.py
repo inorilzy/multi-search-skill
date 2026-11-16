@@ -39,9 +39,68 @@ def scrub_twitter_error(error, cookies=None) -> str:
     return scrub_secrets(_CRED_RE.sub(r"\1=<redacted>", message), cookies, limit=300)
 
 
+def _domain_priority(domain: str) -> int | None:
+    if not domain:
+        return 1
+    host = domain.lstrip(".").lower()
+    if host == "x.com" or host.endswith(".x.com"):
+        return 2
+    if host == "twitter.com" or host.endswith(".twitter.com"):
+        return 0
+    return None
+
+
+def _normalize_cookie_list(entries: list) -> dict[str, str]:
+    normalized: dict[str, str] = {}
+    priorities: dict[str, int] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(scrub_twitter_error("cookies list entries must be JSON objects"))
+        if "name" not in entry or "value" not in entry:
+            raise ValueError(scrub_twitter_error("cookies list entries must include name and value"))
+        name = entry["name"]
+        value = entry["value"]
+        if not isinstance(name, str) or not name.strip() or not isinstance(value, str):
+            raise ValueError(scrub_twitter_error("cookies list entries must include string name and value"))
+        if "domain" in entry:
+            domain = entry["domain"]
+            if not isinstance(domain, str):
+                raise ValueError(scrub_twitter_error("cookies list entry domain must be a string"))
+        else:
+            domain = ""
+        priority = _domain_priority(domain)
+        if priority is None:
+            continue
+        prev = priorities.get(name)
+        if prev is None or priority >= prev:
+            normalized[name] = value
+            priorities[name] = priority
+    return normalized
+
+
+def _normalize_cookies(loaded) -> dict:
+    if isinstance(loaded, dict) and "cookies" in loaded and "auth_token" not in loaded:
+        loaded = loaded["cookies"]
+    if isinstance(loaded, list):
+        normalized = _normalize_cookie_list(loaded)
+    elif isinstance(loaded, dict):
+        normalized = loaded
+    else:
+        raise ValueError(scrub_twitter_error("cookies must be a JSON object or list"))
+    if not all(
+        isinstance(normalized.get(key), str) and normalized[key].strip()
+        for key in ("auth_token", "ct0")
+    ):
+        raise TwitterCookiesMissing(scrub_twitter_error("cookies missing required credentials"))
+    return normalized
+
+
 def load_twitter_cookies(cookies: dict | str = "") -> dict:
-    if isinstance(cookies, dict):
+    if isinstance(cookies, dict) and not cookies:
+        # Callers/tests pass an explicit empty dict to bypass disk loading.
         return cookies
+    if isinstance(cookies, (dict, list)):
+        return _normalize_cookies(cookies)
     path = cookies or os.path.expanduser("~/.mcp-twikit/cookies.json")
     if not os.path.exists(path):
         raise TwitterCookiesMissing(f"cookies file not found: {_display_path(path)}")
@@ -51,6 +110,4 @@ def load_twitter_cookies(cookies: dict | str = "") -> dict:
             loaded = json.load(source)
     except Exception as exc:
         raise ValueError(f"cookies load failed: {scrub_twitter_error(exc)}") from None
-    if not isinstance(loaded, dict):
-        raise ValueError("cookies must be a JSON object")
-    return loaded
+    return _normalize_cookies(loaded)

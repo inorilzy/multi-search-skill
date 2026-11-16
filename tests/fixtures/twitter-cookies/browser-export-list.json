@@ -1,0 +1,69 @@
+[
+  {
+    "name": "ct0",
+    "value": "fixture-twitter-ct0-before-0002",
+    "domain": ".twitter.com",
+    "path": "/",
+    "secure": true
+  },
+  {
+    "name": "auth_token",
+    "value": "fixture-list-auth-token-0002",
+    "domain": ".X.COM",
+    "path": "/",
+    "httpOnly": true,
+    "secure": true
+  },
+  {
+    "name": "ct0",
+    "value": "fixture-x-ct0-winner-0002",
+    "domain": ".x.com",
+    "path": "/",
+    "secure": true
+  },
+  {
+    "name": "ct0",
+    "value": "fixture-twitter-ct0-after-0002",
+    "domain": "twitter.com",
+    "path": "/"
+  },
+  {
+    "name": "guest_id",
+    "value": "fixture-guest-old-0002",
+    "domain": ".x.com"
+  },
+  {
+    "name": "guest_id",
+    "value": "fixture-guest-new-0002",
+    "domain": "api.x.com"
+  },
+  {
+    "name": "lang",
+    "value": "en",
+    "domain": "mobile.twitter.com"
+  },
+  {
+    "name": "kdt",
+    "value": "fixture-kdt-empty-dom-0002",
+    "domain": ""
+  },
+  {
+    "name": "twid",
+    "value": "fixture-twid-no-dom-0002"
+  },
+  {
+    "name": "auth_token",
+    "value": "fixture-foreign-google-auth-0002",
+    "domain": ".google.com"
+  },
+  {
+    "name": "ct0",
+    "value": "fixture-foreign-suffix-ct0-0002",
+    "domain": "x.com.evil.example"
+  },
+  {
+    "name": "other_site",
+    "value": "fixture-discarded-notx-0002",
+    "domain": "notx.com"
+  }
+]

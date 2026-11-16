@@ -1,0 +1,12 @@
+[
+  {
+    "name": "auth_token",
+    "value": "fixture-secret-auth-only-0006",
+    "domain": ".x.com"
+  },
+  {
+    "name": "ct0",
+    "value": "fixture-secret-foreign-ct0-0006",
+    "domain": ".example.com"
+  }
+]
