@@ -13,7 +13,10 @@ from multi_search_mcp.src.plugins import (
     get_plugin,
 )
 from multi_search_mcp.src.plugins import base
+from multi_search_mcp.src.plugins.builtin import twitter as twitter_plugin
+from multi_search_mcp.src.plugins.registry import platform_scraper_for
 from multi_search_mcp.src.scrape import scrape
+from multi_search_mcp.src.scrape.scrapers import twitter as twitter_scraper
 from multi_search_mcp.src.search import registry
 from multi_search_mcp.src.search.capabilities import PROVIDER_CAPABILITIES
 from multi_search_mcp.src.search.search_runner import SearchContext, SearchRunnerConfig
@@ -180,6 +183,51 @@ class PluginRegistryTests(unittest.TestCase):
                 fake.assert_called_once()
                 expected_key = "" if channel in {"jina_anon", "firecrawl_anon", "jina"} else "fixture-key"
                 self.assertEqual(fake.call_args.args[:2], (url, expected_key))
+
+
+class PlatformScraperTests(unittest.TestCase):
+    def test_twitter_declares_the_only_platform_scraper(self):
+        spec = twitter_plugin.PLUGIN.platform_scraper
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec.name, "twitter")
+        self.assertEqual(spec.credential_entries, ("twitter_cookies_path", "twitter", "twitter_cookies"))
+        self.assertEqual(spec.cache_scope_prefix, "twitter-detail-v1:")
+        self.assertTrue(spec.excludes_prefetched_body)
+        self.assertEqual(
+            [plugin.id for plugin in builtin_plugins() if plugin.platform_scraper is not None],
+            ["twitter"],
+        )
+        self.assertIsNone(ProviderPlugin("fixture", "Fixture", None).platform_scraper)
+
+    def test_platform_scraper_for_matches_post_urls_only(self):
+        spec = twitter_plugin.PLUGIN.platform_scraper
+        for url in (
+            "https://x.com/jack/status/20",
+            "https://twitter.com/jack/status/20",
+            "https://mobile.x.com/jack/status/20",
+            "https://mobile.twitter.com/jack/status/20",
+        ):
+            with self.subTest(url=url):
+                self.assertIs(platform_scraper_for(url), spec)
+        for url in ("https://example.com/a", "https://notx.com/jack/status/20", "ftp://x.com/a", ""):
+            with self.subTest(url=url):
+                self.assertIsNone(platform_scraper_for(url))
+
+    def test_twitter_callables_read_patched_scraper_symbols(self):
+        spec = twitter_plugin.PLUGIN.platform_scraper
+        with (
+            mock.patch.object(twitter_scraper, "is_twitter_url", return_value=True) as matches,
+            mock.patch.object(twitter_scraper, "validate_twitter_url", return_value="safe") as validate,
+            mock.patch.object(twitter_scraper, "scrape_url_twitter", return_value={"markdown": "x"}) as fake,
+        ):
+            self.assertIs(platform_scraper_for("https://example.com/a"), spec)
+            self.assertEqual(spec.validate("https://x.com/a/status/1"), "safe")
+            cookies = {"auth_token": "fixture-cookie"}
+            self.assertEqual(spec.scrape("https://x.com/a/status/1", cookies, timeout=3.5, deadline=99.0),
+                             {"markdown": "x"})
+        matches.assert_called_once_with("https://example.com/a")
+        validate.assert_called_once_with("https://x.com/a/status/1")
+        fake.assert_called_once_with("https://x.com/a/status/1", cookies=cookies, timeout=3.5, deadline=99.0)
 
 
 class BalanceContractTests(unittest.TestCase):
