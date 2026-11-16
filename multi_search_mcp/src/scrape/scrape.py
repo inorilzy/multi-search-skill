@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from ..plugins.base import ScrapeBackendSpec
-from ..plugins.registry import builtin_scrape_backends, get_plugin
+from ..plugins.registry import builtin_scrape_backends, get_plugin, platform_scraper_for
 from ..plugins.usage_store import record_call
 from ..state.key_state import KeyCandidate, _now, key_fingerprint, key_id_for
 from ..state.site_memory import ScrapeAttempt
@@ -41,7 +41,6 @@ from .scrapers.jina import (
     scrape_url_jina,
 )
 from .scrapers.tavily import scrape_url_tavily
-from .scrapers.twitter import is_twitter_url, scrape_url_twitter, validate_twitter_url
 from .url_classify import is_zhihu_blocked_text, is_zhihu_url
 
 
@@ -375,7 +374,7 @@ def uses_delegated_backends(url: str, backends, *, scraper=None) -> bool:
     """
     if scraper is not None and scraper is not scrape_url_smart:
         return False
-    if is_twitter_url(url):
+    if platform_scraper_for(url) is not None:
         return False
     return bool(backends) and all(name in DELEGATED_BACKENDS for name in backends)
 
@@ -710,15 +709,16 @@ def _scrape_with_context(url: str, ctx: ScrapeContext) -> dict:
 
     # Domain dispatch precedes generic key/backend selection, including when
     # callers pass a generic backend list for platform URLs.
-    if is_twitter_url(url):
-        backend = "twitter"
+    platform_spec = platform_scraper_for(url)
+    if platform_spec is not None:
+        backend = platform_spec.name
         try:
-            safe_url = validate_twitter_url(url)
+            safe_url = platform_spec.validate(url)
         except ValueError as exc:
             return normalize_scrape_result({"error": str(exc)}, url=url, via=backend)
         started = time.monotonic()
-        result = scrape_url_twitter(
-            safe_url, cookies=ctx.twitter_cookies, timeout=ctx.timeout,
+        result = platform_spec.scrape(
+            safe_url, ctx.twitter_cookies, timeout=ctx.timeout,
             deadline=ctx.deadline,
         )
         result = normalize_scrape_result(result, url=safe_url, via=backend)

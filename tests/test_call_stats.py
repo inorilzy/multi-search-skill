@@ -13,6 +13,7 @@ from multi_search_mcp import cli
 from multi_search_mcp.src.plugins import usage_store
 from multi_search_mcp.src.scrape import scrape
 from multi_search_mcp.src.scrape.fetch import run_fetch_source
+from multi_search_mcp.src.scrape.scrapers import twitter as twitter_scraper
 from multi_search_mcp.src.scrape.service import run_scrape_raw
 from multi_search_mcp.src.search import registry
 from multi_search_mcp.src.search.search_runner import ProviderSpec, SearchRunner, SearchRunnerConfig
@@ -170,7 +171,7 @@ class CallStatsTests(unittest.TestCase):
         self.assert_daily("jina", "scrape", 1, 1)
 
     def test_twitter_platform_scrape_counts_under_twitter(self):
-        with mock.patch.object(scrape, "scrape_url_twitter", return_value={"markdown": "tweet body"}):
+        with mock.patch.object(twitter_scraper, "scrape_url_twitter", return_value={"markdown": "tweet body"}):
             result, _updates, _chars = run_scrape_raw(
                 ScrapeRequest(url="https://x.com/user/status/123"), state_store=self.store, keys={}, config={},
             )

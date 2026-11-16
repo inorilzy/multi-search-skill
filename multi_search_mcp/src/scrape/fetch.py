@@ -6,15 +6,11 @@ import json
 import time
 import uuid
 
+from ..plugins.registry import get_plugin, platform_scraper_for
 from ..search.candidate import canonicalize_url, make_source_id
 from ..search.capabilities import PROVIDER_CAPABILITIES, retention_policy_for_sources
 from ..state import runtime
-from ..state.content_store import (
-    ContentStore,
-    ContentTooLargeError,
-    DEFAULT_MAX_OBJECT_BYTES,
-    max_acquisition_chars,
-)
+from ..state.content_store import ContentStore, ContentTooLargeError, DEFAULT_MAX_OBJECT_BYTES, max_acquisition_chars
 from ..state.keys import credential_entries
 from ..state.source_registry import SourceRegistry
 from ..state.state_store import StateStore
@@ -24,7 +20,6 @@ from ..support.requests import FetchSourceRequest, ScrapeRequest
 from ..support.url_security import validate_public_http_url
 from ..support.validation import request_int
 from .scrape import scrape_url_smart, uses_delegated_backends, validate_delegated_url
-from .scrapers.twitter import is_twitter_url, validate_twitter_url
 from .service import configured_scrape_backends, run_scrape_raw
 
 
@@ -71,8 +66,9 @@ def run_fetch_source(
             request.timeout, resolved_config or {}, "scrape_timeout", 60,
         )
         deadline = budget_started + timeout
-    if is_twitter_url(url):
-        validate_twitter_url(url)
+    platform_spec = platform_scraper_for(url)
+    if platform_spec is not None:
+        platform_spec.validate(url)
     else:
         chain = ()
         if (scraper is None or scraper is scrape_url_smart) and not prefetched_body:
@@ -110,9 +106,9 @@ def run_fetch_source(
 
     content_store = ContentStore(store, ttl_seconds=retention.max_ttl_seconds) if store is not None else None
     cached = content_store.get(source_id) if content_store and source_id else None
-    # Previous X search prefetches (and generic scrapes) did not acquire XKit
-    # details. Only reuse bodies produced by the dedicated detail scraper.
-    if cached is not None and is_twitter_url(url) and not str(cached.get("cache_scope") or "").startswith("twitter-detail-v1:"):
+    # Previous search prefetches (and generic scrapes) did not acquire platform
+    # details. Only reuse bodies produced by the dedicated platform scraper.
+    if cached is not None and platform_spec is not None and not str(cached.get("cache_scope") or "").startswith(platform_spec.cache_scope_prefix):
         content_store.delete_source(source_id)
         cached = None
     if cached is not None and not retention.persist_body:
@@ -135,8 +131,8 @@ def run_fetch_source(
                     "backends": scope_backends,
                     "keys": _scope_keys(runtime_keys, source_providers, scope_backends),
                 }, sort_keys=True).encode("utf-8")).hexdigest()
-                if is_twitter_url(url):
-                    cache_scope = "twitter-detail-v1:" + cache_scope
+                if platform_spec is not None:
+                    cache_scope = platform_spec.cache_scope_prefix + cache_scope
                 cached = content_store.reuse_for_url(
                     source_id, canonical_url=canonicalize_url(url), cache_scope=cache_scope,
                 )
@@ -246,10 +242,15 @@ def run_fetch_source(
 
 
 def _scope_keys(keys: dict, source_providers: list, backends) -> dict:
-    """Body-affecting credentials: scrape backends and Twitter cookies, not search keys."""
+    """Body-affecting credentials: scrape backends and platform scraper keys, not search keys."""
     wanted = {str(name) for name in (backends or [])}
-    if "twitter" in {str(name) for name in source_providers}:
-        wanted.update({"twitter_cookies_path", "twitter", "twitter_cookies"})
+    for provider in source_providers:
+        try:
+            plugin = get_plugin(str(provider))
+        except KeyError:
+            continue
+        if plugin.platform_scraper is not None:
+            wanted.update(plugin.platform_scraper.credential_entries)
     for name in list(wanted):
         capability = PROVIDER_CAPABILITIES.get(name)
         key_name = getattr(getattr(capability, "operation", None), "key_name", None)
