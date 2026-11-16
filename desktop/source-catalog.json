@@ -308,6 +308,12 @@
           "label": "Cookie 凭据",
           "purpose": "search_key",
           "type": "api"
+        },
+        {
+          "credential": "twitter",
+          "label": "Chrome 登录",
+          "purpose": "search_key",
+          "type": "web"
         }
       ],
       "balance_note": "Twitter / X 仅支持 Cookie 登录，搜索无余额查询接口。",

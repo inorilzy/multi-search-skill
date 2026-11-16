@@ -96,3 +96,35 @@ are ISO8601 strings; `fetched_at` defaults to UTC now. Error kinds use the exist
 and scrub messages before constructing reports: raw credentials and provider
 response objects do not belong in this public data contract. Automatic HTTP or
 secret processing in the dataclass was rejected to keep serialization pure.
+
+## X Chrome login and session metadata
+
+`twitter` declares `AuthMethod("web", "Chrome 登录", "twitter")` and reuses
+`chrome_session.capture_session`: it opens `https://x.com/home` and reads
+`Network.getCookies` for `https://x.com/`. Only host `x.com` / `.x.com` cookies
+count (not `twitter.com`, not subdomains), and capture finishes only once both
+`auth_token` and `ct0` are present. All existing value checks still apply. The
+one exception is that, for X only, a value wrapped in one RFC 6265 DQUOTE pair is
+accepted, because X sets `personalization_id` that way. Without it, every real
+login would fail. The record adds `cookies` (`{name: value}`) and `expires`
+(`auth_token`/`ct0` → epoch seconds, `None` for session cookies).
+
+`chrome_login._save_twitter` verifies with xkit `client.user()` before any
+write. It then writes, in order: `~/.multi-search/twitter-cookies.json`, the
+`twitter` reference in keys.json, and `~/.multi-search/twitter-session.json`.
+All three use `write_keys_file_atomic`, the existing 0600 atomic JSON writer;
+a separate writer was rejected. The keys.json reference is skipped, and the
+complete event carries `path_conflict: true`, when `TWITTER_COOKIES_PATH` or
+the `twitter_cookies_path` setting points at another file, or when the config
+cannot be read.
+
+The metadata format belongs to `providers/xkit.py`. 08b's session status must use
+`read_twitter_session` / `write_twitter_session`, not parse the file itself.
+Fields (`TWITTER_SESSION_FIELDS`): `source` (`"chrome"`), `screen_name`, `user_id`
+(string), `name`, `verified_at` (epoch seconds), `status` (`"valid"` at login),
+`auth_token_fp` / `ct0_fp` (`key_fingerprint`, `sha256:xxxxxxxx`) and
+`auth_token_expires_at` (epoch seconds or `null`). The writer drops unknown keys,
+so a caller cannot persist a cookie value through it. The reader returns `None`
+for a missing or malformed file rather than raising. `logout twitter` deletes the
+metadata file. Storing ISO timestamps was rejected so both time fields share the
+epoch-seconds unit that Chrome's cookie expiry already uses.

@@ -2,6 +2,7 @@
 import json
 import os
 import re
+from pathlib import Path
 
 from ..support.secrets import scrub_secrets
 
@@ -111,3 +112,39 @@ def load_twitter_cookies(cookies: dict | str = "") -> dict:
     except Exception as exc:
         raise ValueError(f"cookies load failed: {scrub_twitter_error(exc)}") from None
     return _normalize_cookies(loaded)
+
+
+# Chrome login (design §8) stores the cookies in the same managed file as the
+# desktop import, and a plaintext-free metadata record beside it.
+TWITTER_SESSION_FIELDS = (
+    "source", "screen_name", "user_id", "name", "verified_at", "status",
+    "auth_token_fp", "ct0_fp", "auth_token_expires_at",
+)
+
+
+def managed_twitter_cookies_path() -> Path:
+    return Path.home() / ".multi-search" / "twitter-cookies.json"
+
+
+def twitter_session_path() -> Path:
+    return Path.home() / ".multi-search" / "twitter-session.json"
+
+
+def read_twitter_session() -> dict | None:
+    """Return the session metadata object, or None when absent or unreadable."""
+    path = twitter_session_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {key: data.get(key) for key in TWITTER_SESSION_FIELDS}
+
+
+def write_twitter_session(record: dict) -> None:
+    """Atomically write the metadata (0600); unknown keys are dropped, so a
+    caller can never persist a cookie value through this file."""
+    from ..state.keys import write_keys_file_atomic
+
+    write_keys_file_atomic(twitter_session_path(), {key: record.get(key) for key in TWITTER_SESSION_FIELDS})
