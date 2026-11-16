@@ -61,10 +61,10 @@ another platform can declare its own credential without a new field.
 
 `AuthMethod(type, label, credential, purpose="search_key")` is a frozen
 dataclass. `api` means stdin credential entry, including Twitter cookies, not
-an HTTP auth scheme. Firecrawl also declares OAuth for its search key. Parallel
-OAuth writes `parallel_account` for `balance_only`. Exa declares an additional
-API credential `exa_admin` for `balance_only`. These declarations do not start
-login flows.
+an HTTP auth scheme. Twitter 的 `web` 方法用于 X，其用途也是 `search_key`。Firecrawl 也声明 OAuth 用于其 search key。Parallel
+OAuth 将 `parallel_account` 用于 `balance_only`。Exa 声明了一个额外的
+API 凭据 `exa_admin` 用于 `balance_only`。这些声明不会启动
+登录流程。
 
 `ProviderPlugin.balance` is either `None` or a callable with the contract
 `(credential: str, ctx: BalanceContext) -> BalanceReport | list[BalanceReport]`.
