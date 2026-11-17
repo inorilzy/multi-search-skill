@@ -185,18 +185,6 @@ pub fn import(environment: &RuntimeEnvironment, path: &Path, confirmed: bool) ->
     Ok(view(environment, configured_path))
 }
 
-/// After a managed Chrome login, point `twitter_cookies_path` at the managed copy. Only an unset
-/// value (or one already naming the managed copy) changes: a user file path is never overwritten.
-pub(crate) fn adopt_managed_after_login(environment: &RuntimeEnvironment) -> Result<Option<String>, String> {
-    let target = managed_path(environment).ok_or("无法定位用户目录")?;
-    let text = target.to_string_lossy().into_owned();
-    set_configured(environment, |object| {
-        if configured(object).is_none_or(|path| same_path(&path, &target)) {
-            object.insert(SETTINGS_KEY.into(), Value::String(text));
-        }
-    })
-}
-
 pub fn delete(environment: &RuntimeEnvironment, confirmed: bool) -> Result<CookieStatus, String> {
     if !confirmed { return Err("Confirm cookie deletion".into()); }
     let target = managed_path(environment).ok_or("无法定位用户目录")?;

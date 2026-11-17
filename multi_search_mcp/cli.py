@@ -29,8 +29,10 @@ from .src.state.operations import (
     site_scraper_stats,
 )
 from .src.support import debug_log
+from .src.support.auth import classify_error
 from .src.support.backends import ACCEPTED_BACKENDS
 from .src.support.format import format_scrapes, ranking_mode_label
+from .src.support.models import ERROR_KIND_RATE_LIMIT
 from .src.support.secrets import scrub_secrets
 
 
@@ -473,10 +475,13 @@ def main(
             error=message, error_class=type(exc).__name__,
         )
         if args is not None:
-            _write_payload({
-                "error": message,
-                "error_type": "invalid_request" if isinstance(exc, ValueError) else "runtime_error",
-            }, args.format, stdout)
+            # A provider rate limit (e.g. an X 429 surfaced as ValueError by fetch) is not
+            # a bad request; callers such as the desktop show "retry later" for it.
+            if classify_error(message) == ERROR_KIND_RATE_LIMIT:
+                error_type = ERROR_KIND_RATE_LIMIT
+            else:
+                error_type = "invalid_request" if isinstance(exc, ValueError) else "runtime_error"
+            _write_payload({"error": message, "error_type": error_type}, args.format, stdout)
         stderr.write(f"error: {message}\n")
         return 1
     finally:

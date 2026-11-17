@@ -126,7 +126,7 @@ Twitter/X 仍需要有效 cookies。`xkit-py` 随项目自动安装，首次请�
 
 X 搜索只取得候选列表，返回 URL、标题、正文摘要和互动数据。统一去重、排序后，仅为最终入选的帖子调用 X 专用 scraper：通过 XKit `get_tweet_by_id()` 的 `.full_text` 读取正文，并加载最多 20 条评论（评论也读取 `.full_text`）。`x.com` / `twitter.com` 帖子链接可直接交给 `fetch_source`，无需先搜索；沿用同一份 Cookie，不切换到通用网页抓取器。正文进入统一缓存，后续短预览和 `read_source` 不会重新请求 X。旧版本的搜索片段缓存会在获取正文时重新抓取。
 
-`.full_text` 保留 X 响应已经提供的长推文文本，不代表整串对话或全部评论。评论达到上限、仍有未加载评论或分页失败时，Markdown 会明确标注；`truncated` 仍表示已取得文本的输出裁剪，`full_content=True` 读取全部已取得文本。首次详情请求失败会作为抓取错误返回，并保留搜索候选。
+`.full_text` 保留 X 响应已经提供的长推文文本，不代表整串对话或全部评论。评论达到上限、仍有未加载评论或分页失败时，Markdown 会明确标注；已加载数达到帖子报告的评论数后，X 仍常返回下一页游标，此时下一页最多等 2 秒，拉到更多评论照常收录，超时、出错或为空则视为评论完整、不再标注。评论翻页每页最多等 5 秒、取得正文后翻页总共最多 10 秒，超出即停止并标注，避免单条帖子拖住整批抓取；`truncated` 仍表示已取得文本的输出裁剪，`full_content=True` 读取全部已取得文本。帖子详情请求（`TweetDetail`，含评论）失败或被 X 限流（429）时，改用额度独立的单条帖子接口（`TweetResultByRestId`）取得正文，Markdown 标注「评论未加载」及原因；两个接口都失败才作为抓取错误返回，并保留搜索候选，429 的 `error_type` 为 `rate_limit`。
 
 Reddit 没有专用抓取器：Reddit 要求所有 API 访问使用 OAuth 令牌，未认证的公开 JSON 会被拦截，原专用适配器已删除。Reddit 链接和其他网页一样走通用抓取链，结果取决于各后端能否取到页面。
 
@@ -301,7 +301,7 @@ python -m multi_search_mcp.src.state.mark_exhausted <jina-key>
 | GitHub | `github` | 支持 | `rate_limit` 的 `search` 与 `code_search`，单位 requests/hour；不带 token 也能查询。 |
 | Hacker News | `hackernews` | 不支持 | 匿名 Hacker News 搜索无配额查询接口。 |
 | Stack Exchange | `stackexchange` | 支持（被动） | 读取上次成功搜索记录的每日配额；没有记录时提示「搜索一次后显示」。 |
-| Twitter / X | `twitter` | 不支持 | 仅支持 Cookie 登录。可用 Chrome 登录（需在 chrome://inspect/#remote-debugging 打开远程调试共享），会话卡片仅显示指纹，不显示明文；X 网页会话没有 refresh token，失效需重新登录。使用 `multi-search session status twitter [--verify]` 检查状态。 |
+| Twitter / X | `twitter` | 不支持 | 仅支持 Cookie 登录。可用 Chrome 登录（需在 chrome://inspect/#remote-debugging 打开远程调试共享），验证后 Cookie 以 `{name: value}` 对象直接写入 `~/.multi-search/keys.json` 的 `twitter` 条目，不另建文件；会话卡片仅显示指纹，不显示明文；X 网页会话没有 refresh token，失效需重新登录。使用 `multi-search session status twitter [--verify]` 检查状态。 |
 | Jina AI | `jina` | 支持 | `wallet.total_balance`，单位 tokens；来自 Jina dashboard 的非公开接口，可能随时变化。 |
 
 桌面端在 Brave / Exa 的服务商详情里提供「用 Chrome 登录」，复用平时的 Chrome 与已有登录。在 Chrome 144+ 的 `chrome://inspect/#remote-debugging` 开启会话共享，并允许应用连接后，应用在同一个 Chrome 中打开服务商页面，仅读取该服务商 URL 的 Cookie。通过额度接口验证后，凭据保存到仅当前用户可读写的 `~/.multi-search/oauth.json`，与搜索 Key 分开；之后查询不需要保持 Chrome 连接。Chrome 的调试授权覆盖整个 profile，URL 范围限制由本应用执行；登录完成即断开连接，保留 Chrome 和标签页。默认连接 `127.0.0.1:9222`；Chrome 页面显示其他端口时，可用 `MULTI_SEARCH_CHROME_DEBUG_PORT` 指定。不会读取 Chrome 的 Cookies 数据库、钥匙串或受保护的 profile 文件，也不依赖浏览器扩展。服务端拒绝凭据时可再次从 Chrome 同步；这不是供应商签发的 OAuth refresh token。两个 dashboard 来源都是非公开接口，改版时可能暂时不可用。也可分别用进程环境变量 `BRAVE_DASHBOARD_COOKIE` / `EXA_DASHBOARD_COOKIE` 覆盖登录凭据；不要将 Cookie 放进命令参数、日志或版本控制。

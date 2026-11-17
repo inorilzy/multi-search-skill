@@ -71,8 +71,11 @@ def _status_payload(
     return payload
 
 
-def _resolve_cookie_source(config: dict) -> tuple[str, str | None]:
-    """Resolve the active Twitter cookie path using env > settings > keys.json."""
+def _resolve_cookie_source(config: dict) -> tuple[str, str | dict | None]:
+    """Resolve the active Twitter cookies using env > settings > keys.json.
+
+    keys.json may hold a path or, like search accepts, an inline cookie object.
+    """
     env_path = os.environ.get("TWITTER_COOKIES_PATH", "").strip()
     if env_path:
         return "env", env_path
@@ -85,8 +88,10 @@ def _resolve_cookie_source(config: dict) -> tuple[str, str | None]:
     raw = keys_data.get("twitter") or keys_data.get("twitter_cookies")
     if not raw:
         return "none", None
+    if isinstance(raw, dict):
+        return "keys_file", raw
     if not isinstance(raw, str):
-        raise ValueError("keys.json twitter entry must be a cookie file path")
+        raise ValueError("keys.json twitter entry must be a cookie file path or cookie object")
     trimmed = raw.strip()
     if not trimmed:
         return "none", None
@@ -171,11 +176,14 @@ def twitter_session_status(
     if source == "none" or not raw_path:
         return _status_payload(configured=False, source="none", status="missing")
 
-    expanded = os.path.expanduser(raw_path)
-    path_display = _display_path(expanded)
+    if isinstance(raw_path, dict):
+        reference, path_display = raw_path, None
+    else:
+        reference = os.path.expanduser(raw_path)
+        path_display = _display_path(reference)
 
     try:
-        cookies = load_twitter_cookies(expanded)
+        cookies = load_twitter_cookies(reference)
     except TwitterCookiesMissing:
         return _status_payload(
             configured=False,

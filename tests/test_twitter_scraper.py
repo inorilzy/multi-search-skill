@@ -37,6 +37,14 @@ def tweet(text="Ordinary post", *, note=None, replies=None, reply_count=0):
     result.replies = replies
     return result
 
+def rest_id_response(text, *, reply_count=0):
+    """A minimal TweetResultByRestId payload in the shape X returns."""
+    return {"data": {"tweetResult": {"result": {
+        "__typename": "Tweet", "rest_id": "12345",
+        "core": {"user_results": {"result": {"rest_id": "1", "legacy": {"screen_name": "fixture"}}}},
+        "legacy": {"full_text": text, "reply_count": reply_count, "favorite_count": 7, "retweet_count": 3},
+    }}}}
+
 class Page(list):
     def __init__(self, rows, next_page=None, *, error=None, delay=0, cursor=None):
         super().__init__(rows)
@@ -152,7 +160,8 @@ class TwitterScraperTests(unittest.TestCase):
         # Cleanup reserves at least 0.25s, otherwise 15% of the remaining
         # budget up to 1s; budgets below the minimum cannot fetch another page.
         for timeout, detail_time, expected in (
-            (1, 0, 0.75), (4, 0, 3.4), (10, 0, 9.0),
+            # A 10s budget would allow 9s, but one reply page is capped at REPLY_PAGE_WAIT.
+            (1, 0, 0.75), (4, 0, 3.4), (10, 0, twitter.REPLY_PAGE_WAIT),
             (10, 6, 3.4), (1, 0.8, None), (0.25, 0, None),
         ):
             with self.subTest(timeout=timeout, detail_time=detail_time):
@@ -190,10 +199,35 @@ class TwitterScraperTests(unittest.TestCase):
 
     def test_reported_reply_count_and_missing_next_page_are_marked(self):
         for page, reported in ((None, 3), (Page([tweet("One reply")]), 2),
-                               (Page([tweet("One reply")], cursor="more"), 1)):
+                               (Page([tweet("One reply")], cursor="more"), 2)):
             with self.subTest(reported=reported, has_page=page is not None):
                 result, _client, _factory = self.fetch(tweet(replies=page, reply_count=reported))
                 self.assertIn("Replies incomplete", result["markdown"])
+
+    def test_all_reported_replies_loaded_gives_a_dangling_cursor_only_a_short_wait(self):
+        # Real X threads keep a next cursor after the last reply, and that page can hang
+        # until the deadline. Once every reported reply is loaded, a missing, empty, slow
+        # or failing next page means the thread is complete, not "incomplete".
+        for label, cursor_page in (
+            ("empty", Page([tweet(f"Reply {i}") for i in range(4)], cursor="more")),
+            ("slow", Page([tweet(f"Reply {i}") for i in range(4)], cursor="more", delay=5)),
+            ("error", Page([tweet(f"Reply {i}") for i in range(4)], error=RuntimeError("boom"))),
+        ):
+            with self.subTest(label):
+                started = time.monotonic()
+                result, _client, _factory = self.fetch(tweet(replies=cursor_page, reply_count=4))
+                self.assertLess(time.monotonic() - started, twitter.SETTLED_PAGE_WAIT + 1)
+                self.assertEqual(result["markdown"].count("  - @fixture"), 4)
+                self.assertNotIn("Replies incomplete", result["markdown"])
+                self.assertEqual(cursor_page.next_calls, 1)
+
+    def test_replies_beyond_the_reported_count_are_still_collected(self):
+        # reply_count can undercount; a next page that does arrive in time is used.
+        extra = Page([tweet("Extra reply")])
+        page = Page([tweet(f"Reply {i}") for i in range(2)], next_page=extra)
+        result, _client, _factory = self.fetch(tweet(replies=page, reply_count=2))
+        self.assertIn("Extra reply", result["markdown"])
+        self.assertNotIn("Replies incomplete", result["markdown"])
 
     def test_pagination_shares_one_overall_timeout(self):
         clock = [100.0]
@@ -223,6 +257,47 @@ class TwitterScraperTests(unittest.TestCase):
         self.assertIn("timed out", result["markdown"])
         client.http.aclose.assert_awaited_once()
 
+    def test_reply_pages_have_a_per_page_cap_and_a_total_budget_under_a_long_timeout(self):
+        # A real run spent 59s of a 60s scrape budget waiting on one reply page, and the
+        # whole search waited for it. Each page gets REPLY_PAGE_WAIT and all pagination
+        # REPLY_BUDGET, however long the scrape timeout is.
+        clock = [100.0]
+        timeouts = []
+        real_wait_for = asyncio.wait_for
+        pages = [Page([tweet("Reply 3")])]
+        for index in (2, 1):
+            pages.insert(0, Page([tweet(f"Reply {index}")], next_page=pages[0]))
+
+        async def capture_wait_for(awaitable, timeout):
+            timeouts.append(timeout)
+            if len(timeouts) > 1:  # pagination calls; each page takes 4s
+                clock[0] += min(4, timeout)
+                if timeout < 4:
+                    awaitable.close()
+                    raise asyncio.TimeoutError
+            return await real_wait_for(awaitable, timeout)
+
+        with mock.patch.object(twitter, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+             mock.patch.object(twitter.asyncio, "wait_for", side_effect=capture_wait_for):
+            result, client, _factory = self.fetch(tweet(replies=Page([tweet("Reply 0")], next_page=pages[0]),
+                                                        reply_count=9), timeout=60)
+        # The whole fetch, then pages: 5s, 5s, then the 2s left of the 10s budget.
+        self.assertEqual(timeouts, [60, twitter.REPLY_PAGE_WAIT, twitter.REPLY_PAGE_WAIT, 2])
+        self.assertIn("Reply 2", result["markdown"])
+        self.assertNotIn("Reply 3", result["markdown"])
+        self.assertIn("comment budget exhausted", result["markdown"])
+        client.http.aclose.assert_awaited_once()
+
+    def test_a_hanging_reply_page_stops_after_the_per_page_wait(self):
+        page = Page([tweet(f"Reply {i}") for i in range(3)], cursor="more", delay=30)
+        started = time.monotonic()
+        with mock.patch.object(twitter, "REPLY_PAGE_WAIT", 0.2):
+            result, _client, _factory = self.fetch(tweet(replies=page, reply_count=9), timeout=60)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(result["markdown"].count("  - @fixture"), 3)
+        self.assertIn("a reply page did not respond", result["markdown"])
+        self.assertEqual(page.next_calls, 1)
+
     def test_initial_detail_failure_is_error_and_closes_session(self):
         client = client_fixture()
         client.get_tweet_by_id.side_effect = RuntimeError("auth_token=fixture-token fixture-csrf")
@@ -232,6 +307,46 @@ class TwitterScraperTests(unittest.TestCase):
         self.assertNotIn("fixture-token", str(result))
         self.assertNotIn("fixture-csrf", str(result))
         client.http.aclose.assert_awaited_once()
+
+    def test_rate_limited_detail_falls_back_to_post_text_without_replies(self):
+        # TweetDetail (post + replies) and TweetResultByRestId (post only) have separate
+        # X quotas; a 429 on the first must not lose the post body.
+        client = client_fixture()
+        client.get_tweet_by_id.side_effect = RuntimeError('status: 429, message: "Request failed."')
+        client.gql = SimpleNamespace(tweet_result_by_rest_id=mock.AsyncMock(
+            return_value=(rest_id_response("Fallback post body", reply_count=5), None)))
+        result, _client, _factory = self.fetch(client=client)
+        self.assertNotIn("error", result)
+        self.assertEqual(result["via"], "twitter")
+        self.assertEqual(result["title"], "@fixture: Fallback post body")
+        self.assertIn("Fallback post body", result["markdown"])
+        self.assertIn("💬5", result["markdown"])
+        self.assertIn("Replies incomplete: replies not loaded: X rate limited the post-detail request (429)",
+                      result["markdown"])
+        self.assertNotIn("Top replies", result["markdown"])
+        client.gql.tweet_result_by_rest_id.assert_awaited_once_with("12345")
+        client.http.aclose.assert_awaited_once()
+
+    def test_failed_fallback_reports_the_original_detail_error(self):
+        client = client_fixture()
+        client.get_tweet_by_id.side_effect = RuntimeError('status: 429, message: "Request failed." fixture-token')
+        client.gql = SimpleNamespace(tweet_result_by_rest_id=mock.AsyncMock(side_effect=RuntimeError("fallback down")))
+        result, _client, _factory = self.fetch(client=client)
+        self.assertIn("429", result["error"])
+        self.assertNotIn("fallback down", result["error"])
+        self.assertNotIn("fixture-token", result["error"])
+        self.assertNotIn("markdown", result)
+        client.http.aclose.assert_awaited_once()
+
+    def test_cli_reports_an_x_429_fetch_failure_as_rate_limit(self):
+        import io
+        from multi_search_mcp import cli
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(cli, "run_fetch_source",
+                               side_effect=ValueError('status: 429, message: "Request failed."')):
+            code = cli.main(["fetch", "--url", URL, "--format", "json", "--no-state"], stdout=out, stderr=err)
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out.getvalue())["error_type"], "rate_limit")
 
     def test_initial_detail_timeout_is_error(self):
         async def delayed(_id):

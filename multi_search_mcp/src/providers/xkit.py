@@ -114,16 +114,12 @@ def load_twitter_cookies(cookies: dict | str = "") -> dict:
     return _normalize_cookies(loaded)
 
 
-# Chrome login (design §8) stores the cookies in the same managed file as the
-# desktop import, and a plaintext-free metadata record beside it.
+# Chrome login (design §8) stores the cookies inline in keys.json's twitter
+# entry, and a plaintext-free metadata record beside it.
 TWITTER_SESSION_FIELDS = (
     "source", "screen_name", "user_id", "name", "verified_at", "status",
     "auth_token_fp", "ct0_fp", "auth_token_expires_at",
 )
-
-
-def managed_twitter_cookies_path() -> Path:
-    return Path.home() / ".multi-search" / "twitter-cookies.json"
 
 
 def twitter_session_path() -> Path:

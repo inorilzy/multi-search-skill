@@ -99,6 +99,11 @@ multi-search session status twitter
 multi-search session status twitter --verify
 ```
 
+Chrome login stores the verified cookies as a `{name: value}` object directly in the
+`twitter` entry of `~/.multi-search/keys.json`; no separate cookie file is written.
+A `TWITTER_COOKIES_PATH` or saved `twitter_cookies_path` still takes precedence, so
+clear it for the login to take effect.
+
 The `session status` command reports the authenticated Twitter user (`@handle` and display name), the session validation status (valid/invalid/unverified), the login source (Chrome login / file import / environment variable), the fingerprint of `auth_token` and `ct0`, and the expiration time. `session status twitter --verify` triggers an active connectivity check with the XKit Twitter client.
 
 ```sh

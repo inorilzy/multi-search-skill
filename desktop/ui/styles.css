@@ -3662,9 +3662,12 @@
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
   }
-  .meter-relative, .meter-empty {
+  .meter-relative, .meter-empty, .meter-age {
     color: var(--muted);
     font-size: 12px;
+  }
+  .meter-age {
+    white-space: nowrap;
   }
   .meter-relative {
     padding: 0 4px;

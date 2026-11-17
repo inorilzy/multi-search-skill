@@ -235,7 +235,7 @@ export async function mountCredentialBody(root, api, { source = DEFAULT_SOURCE, 
     for (const button of root.querySelectorAll('[data-action="reveal"]')) button.disabled = value || !readHealthy;
     renderApplication();
     q('[data-test-key]').disabled = value;
-    q('[data-action="test"]').disabled = value || !searchTest || compact && !savedRows.length && current.effective_source !== 'env';
+    q('[data-action="test"]').disabled = value || !searchTest || !keyOptional && compact && !savedRows.length && current.effective_source !== 'env';
     q('[data-action="test"]').hidden = !searchTest;
     // Saved-row delete and draft add/submit are mutations; keep them disabled
     // until a successful read anchors the remove guard.
@@ -547,8 +547,12 @@ export async function mountCredentialBody(root, api, { source = DEFAULT_SOURCE, 
     }
   });
   q('[data-action="test"]').addEventListener('click', async () => {
-    if (!searchTest || busy || disposed || compact && !savedRows.length && current.effective_source !== 'env') return;
-    setBusy(true); const testedGeneration = ++generation; const testedSource = q('[data-test-key]').selectedOptions[0]?.textContent || sourceText(current); reportTest('running', '正在测试');
+    // An optional-key source with no key is tested anonymously (Core omits the key).
+    if (!searchTest || busy || disposed || !keyOptional && compact && !savedRows.length && current.effective_source !== 'env') return;
+    setBusy(true); const testedGeneration = ++generation;
+    const testedSource = q('[data-test-key]').selectedOptions[0]?.textContent
+      || (keyOptional && current.effective_source === 'none' ? '匿名访问（无 Key）' : sourceText(current));
+    reportTest('running', '正在测试');
     try {
       const selected = q('[data-test-key]').value;
       const selection = selected && selected !== 'env' ? { index: Number(selected), expected: readSnapshot } : undefined;
@@ -962,7 +966,14 @@ export async function mountProviderAccounts(holder, api, { source, onStatus, onT
         credentialTest: async (_, selection) => {
           if (!selection) {
             assertOwned();
-            if (!environmentKey) throw new Error('请为这个账号添加搜索 Key');
+            if (!environmentKey) {
+              // An optional-key source works without a key: the default group may test it
+              // anonymously, but only while no saved key exists that the backend would pick instead.
+              const anonymous = sourceEntry(source).keyOptional && account.id === 'default' && !fingerprints.length
+                && !(ready(await api.accountsView(provider)).accounts[provider] || []).some(item => item.keys.length);
+              assertOwned();
+              if (!anonymous) throw new Error('请为这个账号添加搜索 Key');
+            }
             return api.credentialTest(source);
           }
           const selected = await resolve(selection.index, selection.expected);

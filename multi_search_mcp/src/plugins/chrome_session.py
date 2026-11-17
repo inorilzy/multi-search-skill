@@ -353,15 +353,24 @@ def _capture_cookies(cookies, provider: str, urls: tuple[str, ...]) -> dict[str,
         if provider == "twitter" and isinstance(value, str) and len(value) >= 2 and value[0] == value[-1] == '"':
             # RFC 6265 allows one DQUOTE pair; X sets personalization_id that way.
             octets = value[1:-1]
+        # x.com also carries unrelated cookies (e.g. Google One Tap's JSON g_state); for X only,
+        # an unsafe or conflicting cookie other than the session pair is dropped, not fatal.
+        optional = provider == "twitter" and name not in _X_REQUIRED
         if (not isinstance(name, str) or not name or any(ch not in _TOKEN_CHARS for ch in name)
                 or not isinstance(value, str)
                 or any(not (ord(ch) == 33 or 35 <= ord(ch) <= 43 or 45 <= ord(ch) <= 58
                             or 60 <= ord(ch) <= 91 or 93 <= ord(ch) <= 126) for ch in octets)):
+            if optional:
+                continue
             raise ChromeSessionError("cookies")
         if (name.startswith("__Secure-") and not secure
                 or name.startswith("__Host-") and (not secure or domain != host or path != "/")):
+            if optional:
+                continue
             raise ChromeSessionError("cookies")
         if name in accepted and accepted[name] != value:
+            if optional:
+                continue
             raise ChromeSessionError("cookies")
         accepted[name] = value
         expiry[name] = expires

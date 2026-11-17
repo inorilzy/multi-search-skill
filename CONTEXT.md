@@ -18,7 +18,7 @@
 
 **余额（Balance report）**：某个服务商某个凭据的额度报告。状态区分正常、不支持、需要凭据和查询失败；数值按 Key、团队或账户三个作用域之一给出，并带单位、重置时间和查询时间。未知数值留空而不是填 0；一家服务商查询失败不影响其他服务商。成功结果按插件声明的时长缓存，刷新可跳过缓存。
 
-**登录方式（Auth method：api / oauth / web）**：插件声明的一种凭据取得方式。`api` 从标准输入读取 Key（不经过命令行参数）并写入 Key 文件；`oauth` 用浏览器授权或设备码换到凭据，其中 Firecrawl 换到的 API Key 存入 Key 文件，Parallel 的账户令牌存入独立的 OAuth 文件。`web` 用于 X，从浏览器会话捕获 Cookie 并写入受管 Cookie 文件。一个插件可以同时声明多种登录方式，`login` / `logout` 只操作已声明的凭据条目。
+**登录方式（Auth method：api / oauth / web）**：插件声明的一种凭据取得方式。`api` 从标准输入读取 Key（不经过命令行参数）并写入 Key 文件；`oauth` 用浏览器授权或设备码换到凭据，其中 Firecrawl 换到的 API Key 存入 Key 文件，Parallel 的账户令牌存入独立的 OAuth 文件。`web` 用于 X，从浏览器会话捕获 Cookie，以 `{name: value}` 对象直接写入 Key 文件的 `twitter` 条目。一个插件可以同时声明多种登录方式，`login` / `logout` 只操作已声明的凭据条目。
 
 **账号（Account）**：某个服务商下的一组凭据，把凭据关系从「服务商 → Key」扩展为「服务商 → 账号 → Key」。账号来源有两种：`oauth`（浏览器登录得到，按登录身份命名或复用）和 `manual`（用户手动新建）。每个账号下 0–N 个搜索 Key；只用于查余额的凭据也挂在账号下并标注「仅查余额」。账号只保存 `id`、`name`、`source`、可选的 `login_identity`、搜索 Key 指纹 `keys` 与仅查余额凭据条目到指纹的映射 `balance_credentials`，不存明文，统一随 Key 一起放在 `~/.multi-search/keys.json` 的 `accounts` 顶层条目里。
 
@@ -73,6 +73,6 @@ Unix 上还要求产物与 `runtime/bin/*` 保持可执行位，权限被改动�
 
 **Key 文件（Keys file）**：桌面端与 CLI 共用的搜索 Key 存储，所有平台都是 `~/.multi-search/keys.json` 这一个明文 JSON 文件（Unix 上 0600，仅当前用户可读写）。Key 来源优先级是环境变量（`env`）> Key 文件（`keys_file`）。写入方（桌面端编辑器、Jina 软删除、System One 密钥）都原子替换、只改动自己的条目并保留其余内容；文件无法解析时视为错误，不会被覆盖。旧的 `~/.search-keys.json` 只在新文件不存在时被复制一次，旧文件不修改也不删除；早期 Windows 版本写在 `config.sqlite` 中的 DPAPI 加密条目不再读取。
 
-**Twitter Cookie 导入（Twitter cookie import）**：Twitter/X 的 Cookie 支持文件模式和 Chrome 登录模式。文件模式下，按 `TWITTER_COOKIES_PATH` > 设置中的 `twitter_cookies_path` > Key 文件的 `twitter` 条目读取；Cookie JSON 支持 `{name: value}` 对象、浏览器插件导出的 Cookie 列表（及顶层无 `auth_token` 时的 `{"cookies": ...}` 包装）；列表只保留 `x.com` / `twitter.com` 域条目（同名时 `x.com` 优先）并规整为 `{name: value}` 对象。桌面端“Cookie 导入”把选定的 Cookie JSON 校验并规整为 `{name: value}` 对象后写入 `~/.multi-search/twitter-cookies.json`（0600），同时写入 `twitter_cookies_path`；删除只移除这份副本。Chrome 登录模式从浏览器捕获 Cookie，写入受管 Cookie 文件并保存会话元数据到 `~/.multi-search/twitter-session.json`（不含明文）。旧设置中的 `twitter_cookies_mode` 被忽略。协议见 [Cookie 协议](desktop/src-tauri/COOKIE-PROTOCOL.md)。
+**Twitter Cookie 导入（Twitter cookie import）**：Twitter/X 的 Cookie 支持文件模式和 Chrome 登录模式。文件模式下，按 `TWITTER_COOKIES_PATH` > 设置中的 `twitter_cookies_path` > Key 文件的 `twitter` 条目读取；Cookie JSON 支持 `{name: value}` 对象、浏览器插件导出的 Cookie 列表（及顶层无 `auth_token` 时的 `{"cookies": ...}` 包装）；列表只保留 `x.com` / `twitter.com` 域条目（同名时 `x.com` 优先）并规整为 `{name: value}` 对象。桌面端“Cookie 导入”把选定的 Cookie JSON 校验并规整为 `{name: value}` 对象后写入 `~/.multi-search/twitter-cookies.json`（0600），同时写入 `twitter_cookies_path`；删除只移除这份副本。Chrome 登录模式从浏览器捕获 Cookie，以 `{name: value}` 对象直接写入 Key 文件的 `twitter` 条目（不另建 Cookie 文件），并保存会话元数据到 `~/.multi-search/twitter-session.json`（不含明文）；环境变量或设置中的 Cookie 文件路径优先级更高，有值时本次登录要清空该路径后才生效。旧设置中的 `twitter_cookies_mode` 被忽略。协议见 [Cookie 协议](desktop/src-tauri/COOKIE-PROTOCOL.md)。
 
 **受管 Skill（Managed Skill）**：桌面端安装到 `.claude/skills/multi-search` 的 Skill。仓库 `skills/multi-search/` 是唯一权威来源，桌面二进制在编译期原样打包其全部 5 个文件；`skill_version` 是打包内容的哈希，内容变化即提示更新。安装、更新和移除只触碰本工具写入并记录在 marker 中的文件。

@@ -53,6 +53,19 @@ class TwitterCaptureTests(unittest.TestCase):
         with self.assertRaises(chrome.ChromeSessionError):
             self.capture([_x("auth_token", _AUTH + "\r\nInjected"), _x("ct0", _CT0)])
 
+    def test_unsafe_non_session_cookies_are_skipped_not_fatal(self):
+        # Real x.com sessions carry Google One Tap's g_state, a JSON value with quotes/commas,
+        # and __cuid on both x.com and .x.com; neither may block an otherwise valid login.
+        record = self.capture([
+            _x("auth_token", _AUTH), _x("ct0", _CT0),
+            _x("g_state", '{"i_l":0,"i_ll":1}', domain="x.com"),
+            _x("__cuid", "first", domain="x.com"), _x("__cuid", "second"),
+        ])
+        self.assertEqual(record["cookies"], {"auth_token": _AUTH, "ct0": _CT0, "__cuid": "first"})
+        self.assertNotIn("g_state", record["cookie_header"])
+        with self.assertRaises(chrome.ChromeSessionError):
+            self.capture([_x("auth_token", _AUTH), _x("auth_token", "other", domain="x.com"), _x("ct0", _CT0)])
+
     def test_capture_session_opens_x_home_and_waits_for_ct0(self):
         handler = _cdp_handler(urls=["https://x.com/i/flow/login", _X_HOME],
                                cookies=[[_x("auth_token", _AUTH)], [_x("auth_token", _AUTH), _x("ct0", _CT0)]])
@@ -99,7 +112,7 @@ class TwitterChromeLoginTests(unittest.TestCase):
     def user(self):
         return SimpleNamespace(screen_name="handle", id=42, name="Display Name")
 
-    def test_success_saves_cookies_keys_reference_and_plaintext_free_metadata(self):
+    def test_success_saves_cookies_inline_in_keys_json_and_plaintext_free_metadata(self):
         write_keys_file_atomic(self.keys, {"brave": "unrelated-key", "twitter": "~/old-cookies.json"})
         code, events, client = self.run_login(self.user())
         self.assertEqual(code, 0)
@@ -107,8 +120,9 @@ class TwitterChromeLoginTests(unittest.TestCase):
         self.assertEqual(events[-1]["event"], "complete")
         self.assertEqual(events[-1]["message"], "已从 Chrome 保存 X 登录会话：@handle")
         self.assertFalse(events[-1]["path_conflict"])
-        self.assertEqual(json.loads(self.managed.read_text()), self.record["cookies"])
-        self.assertEqual(json.loads(self.keys.read_text()), {"brave": "unrelated-key", "twitter": str(self.managed)})
+        # Cookies live inline in keys.json; no separate cookie file is written.
+        self.assertEqual(json.loads(self.keys.read_text()), {"brave": "unrelated-key", "twitter": self.record["cookies"]})
+        self.assertFalse(self.managed.exists())
         text = self.session.read_text()
         self.assertNotIn(_AUTH, text)
         self.assertNotIn(_CT0, text)
@@ -122,22 +136,22 @@ class TwitterChromeLoginTests(unittest.TestCase):
         self.assertIsInstance(metadata["verified_at"], int)
         self.assertEqual(xkit.read_twitter_session(), metadata)
         if os.name == "posix":
-            for path in (self.managed, self.session):
+            for path in (self.keys, self.session):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
-    def test_verification_failure_keeps_existing_files_and_never_echoes(self):
-        write_keys_file_atomic(self.managed, {"auth_token": "previous", "ct0": "previous"})
-        before = self.managed.read_bytes()
+    def test_verification_failure_keeps_existing_keys_and_never_echoes(self):
+        write_keys_file_atomic(self.keys, {"twitter": {"auth_token": "previous", "ct0": "previous"}})
+        before = self.keys.read_bytes()
         code, events, _ = self.run_login(error=RuntimeError(f"401 auth_token={_AUTH}"))
         self.assertEqual(code, 1)
         self.assertEqual(events[-1]["error_kind"], "verification")
-        self.assertIn("原有 Cookie 文件未覆盖", events[-1]["message"])
+        self.assertIn("原有 Cookie 未覆盖", events[-1]["message"])
         self.assertNotIn("401", events[-1]["message"])
-        self.assertEqual(self.managed.read_bytes(), before)
+        self.assertEqual(self.keys.read_bytes(), before)
         self.assertFalse(self.session.exists())
-        self.assertFalse(self.keys.exists())
+        self.assertFalse(self.managed.exists())
 
-    def test_settings_or_env_pointing_elsewhere_keeps_keys_and_reports_conflict(self):
+    def test_settings_or_env_cookie_path_still_saves_keys_and_reports_it_shadows_them(self):
         other = str(self.home / "other.json")
         for env, config in (({}, {"twitter_cookies_path": other}), ({"TWITTER_COOKIES_PATH": other}, {})):
             with self.subTest(env=bool(env)), mock.patch.dict(os.environ, env):
@@ -146,18 +160,16 @@ class TwitterChromeLoginTests(unittest.TestCase):
                 code, events, _ = self.run_login(self.user())
                 self.assertEqual(code, 0)
                 self.assertTrue(events[-1]["path_conflict"])
-                self.assertIn("设置中的 Cookie 路径指向其他文件", events[-1]["message"])
-                self.assertEqual(json.loads(self.keys.read_text()), {"twitter": other})
-                self.assertTrue(self.managed.exists())
+                self.assertIn("Cookie 文件路径优先", events[-1]["message"])
+                self.assertEqual(json.loads(self.keys.read_text()), {"twitter": self.record["cookies"]})
+                self.assertFalse(self.managed.exists())
                 self.assertTrue(self.session.exists())
 
-    def test_setting_already_on_managed_file_is_not_a_conflict(self):
-        self.config.write_text(json.dumps({"twitter_cookies_path": "~/.multi-search/twitter-cookies.json"}),
-                               encoding="utf-8")
+    def test_without_cookie_path_there_is_no_conflict(self):
         code, events, _ = self.run_login(self.user())
         self.assertEqual(code, 0)
         self.assertFalse(events[-1]["path_conflict"])
-        self.assertEqual(json.loads(self.keys.read_text()), {"twitter": str(self.managed)})
+        self.assertEqual(json.loads(self.keys.read_text()), {"twitter": self.record["cookies"]})
 
     def test_logout_removes_session_metadata_and_keys_entry(self):
         self.run_login(self.user())

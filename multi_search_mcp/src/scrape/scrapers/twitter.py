@@ -6,12 +6,20 @@ import re
 import time
 from urllib.parse import urlsplit
 
+from ...support.auth import classify_error
+from ...support.models import ERROR_KIND_RATE_LIMIT
 from ...support.url_security import UrlSecurityError
 
 from ...providers.xkit import load_twitter_cookies, scrub_twitter_error
 
 
 REPLY_LIMIT = 20
+# Seconds to wait for a next reply page once every reported reply is already loaded.
+SETTLED_PAGE_WAIT = 2.0
+# One reply page may take at most this long, and all reply pagination after the post body
+# at most REPLY_BUDGET: a single hanging page must not hold the whole search's fetch stage.
+REPLY_PAGE_WAIT = 5.0
+REPLY_BUDGET = 10.0
 _HOSTS = {"x.com", "www.x.com", "mobile.x.com",
           "twitter.com", "www.twitter.com", "mobile.twitter.com"}
 _POST_PATH = re.compile(
@@ -75,6 +83,27 @@ def _text(tweet) -> str:
     return text
 
 
+async def _post_without_replies(client, tweet_id: str):
+    """Fetch only the post via TweetResultByRestId.
+
+    X rate-limits it separately from TweetDetail (post + replies), so the body
+    is still available when the detail quota is exhausted.
+    """
+    from twikit.tweet import tweet_from_data
+
+    response, _ = await client.gql.tweet_result_by_rest_id(tweet_id)
+    post = tweet_from_data(client, response)
+    if post is None:
+        raise ValueError("X returned no post for this ID")
+    return post
+
+
+def _detail_failure(exc: BaseException, cookies) -> str:
+    if type(exc).__name__ == "TooManyRequests" or classify_error(str(exc)) == ERROR_KIND_RATE_LIMIT:
+        return "X rate limited the post-detail request (429)"
+    return f"post-detail request failed: {scrub_twitter_error(exc, cookies)}"
+
+
 def scrape_url_twitter(url: str, cookies: dict | str = "", timeout: float = 60, *,
                        deadline: float | None = None) -> dict:
     end = time.monotonic() + max(0.0, timeout)
@@ -85,7 +114,17 @@ def scrape_url_twitter(url: str, cookies: dict | str = "", timeout: float = 60, 
 
     async def fetch(client, tweet_id: str) -> None:
         nonlocal title, metadata, body, incomplete
-        full = await client.get_tweet_by_id(tweet_id)
+        detail_failure = ""
+        try:
+            full = await client.get_tweet_by_id(tweet_id)
+        except (TimeoutError, asyncio.TimeoutError):
+            raise
+        except Exception as exc:
+            try:
+                full = await _post_without_replies(client, tweet_id)
+            except Exception:
+                raise exc from None
+            detail_failure = _detail_failure(exc, cookies_dict)
         text = _text(full)
         screen = getattr(getattr(full, "user", None), "screen_name", "")
         first_line = text.split("\n", 1)[0][:120]
@@ -95,6 +134,9 @@ def scrape_url_twitter(url: str, cookies: dict | str = "", timeout: float = 60, 
                     + f" · 🔁{getattr(full, 'retweet_count', 0)}"
                     + f" · 💬{getattr(full, 'reply_count', 0)}")
         body = text
+        if detail_failure:
+            incomplete = f"replies not loaded: {detail_failure}"
+            return
         # Optional pagination must return before the outer stage deadline so
         # session cleanup, rendering, and caching can publish the acquired body.
         # The reserve scales with the budget: a flat 0.25s was not enough on a
@@ -102,7 +144,7 @@ def scrape_url_twitter(url: str, cookies: dict | str = "", timeout: float = 60, 
         # reply cancellation and the whole fetch was reported as a timeout.
         budget = max(0.0, end - time.monotonic())
         reserve = min(1.0, max(0.25, budget * 0.15))
-        reply_end = end - min(reserve, budget)
+        reply_end = min(end - min(reserve, budget), time.monotonic() + REPLY_BUDGET)
         page = getattr(full, "replies", None)
         while page is not None:
             unread = False
@@ -122,11 +164,30 @@ def scrape_url_twitter(url: str, cookies: dict | str = "", timeout: float = 60, 
                 incomplete = f"replies limit {REPLY_LIMIT} reached; additional replies are not included"
                 return
             incomplete = "more replies remain unloaded"
+            reported = getattr(full, "reply_count", 0) or 0
+            if reported and len(replies) >= reported:
+                # X keeps a next cursor after the last reply, and that page can hang until
+                # the deadline. With every reported reply loaded, give it a short wait: more
+                # replies are still collected (the count can undercount), but a missing,
+                # empty, slow or failing page means the thread is complete.
+                wait = min(SETTLED_PAGE_WAIT, max(0.0, reply_end - time.monotonic()))
+                try:
+                    page = await asyncio.wait_for(page.next(), timeout=wait) if wait > 0 else None
+                except Exception:
+                    page = None
+                if not page:
+                    incomplete = ""
+                    break
+                continue
+            page_capped = False
             try:
                 remaining = _remaining(reply_end)
-                page = await asyncio.wait_for(page.next(), timeout=remaining)
+                page_capped = REPLY_PAGE_WAIT < remaining
+                page = await asyncio.wait_for(page.next(), timeout=min(REPLY_PAGE_WAIT, remaining))
             except (TimeoutError, asyncio.TimeoutError):
-                incomplete = "replies fetch timed out before completion (comment budget exhausted)"
+                incomplete = (f"a reply page did not respond within {REPLY_PAGE_WAIT:g}s; remaining replies not loaded"
+                              if page_capped else
+                              "replies fetch timed out before completion (comment budget exhausted)")
                 return
         reported = getattr(full, "reply_count", 0) or 0
         if reported > len(replies):

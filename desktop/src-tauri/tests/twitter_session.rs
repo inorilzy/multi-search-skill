@@ -1,59 +1,8 @@
-//! X session status boundary: Chrome provider allowlist, managed-cookie adoption after login, the
-//! fixed managed-CLI argv, fingerprint-only payload parsing and localized failures.
+//! X session status boundary: Chrome provider allowlist, the fixed managed-CLI argv, fingerprint-only payload parsing and localized failures.
 mod common;
 
-use multi_search_desktop::settings::SettingsInput;
-use multi_search_desktop::{
-    cookie_fixture, oauth_login_fixture, settings_fixture, twitter_session_fixture as session,
-};
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
-
-struct Sandbox(PathBuf);
-impl Sandbox {
-    fn new() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "ms-twitter-session-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-    fn env(&self) -> multi_search_desktop::RuntimeEnvironment {
-        multi_search_desktop::RuntimeEnvironment {
-            app_path: vec![],
-            user_path: vec![],
-            cwd: self.0.clone(),
-            variables: BTreeMap::from([
-                ("HOME".into(), self.0.to_string_lossy().into_owned()),
-                ("USERPROFILE".into(), self.0.to_string_lossy().into_owned()),
-            ]),
-        }
-    }
-    fn managed(&self) -> PathBuf {
-        self.0.join(".multi-search").join("twitter-cookies.json")
-    }
-}
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn settings(path: Option<String>) -> SettingsInput {
-    SettingsInput {
-        route: "default".into(),
-        timeout: None,
-        disabled_sources: vec![],
-        routes: None,
-        twitter_cookies_path: path,
-        scrape_backends: None,
-        ranking: None,
-        max_results_per_site: None,
-    }
-}
+use multi_search_desktop::{oauth_login_fixture, twitter_session_fixture as session};
+use std::time::Duration;
 
 #[test]
 fn chrome_login_accepts_twitter_and_still_requires_the_catalog_web_declaration() {
@@ -72,30 +21,6 @@ fn chrome_login_accepts_twitter_and_still_requires_the_catalog_web_declaration()
             "{bad} must not be accepted"
         );
     }
-}
-
-#[test]
-fn managed_login_sets_the_cookie_setting_only_when_unset_or_already_managed() {
-    let s = Sandbox::new();
-    let env = s.env();
-    settings_fixture::save(&env, &settings(None)).unwrap();
-
-    let adopted = cookie_fixture::adopt_managed_after_login(&env).unwrap();
-    let managed = s.managed().to_string_lossy().into_owned();
-    assert_eq!(adopted.as_deref(), Some(managed.as_str()));
-    assert_eq!(
-        settings_fixture::view(&env).twitter_cookies_path.as_deref(),
-        Some(managed.as_str())
-    );
-
-    // An explicit user file is never overwritten by a later Chrome login.
-    settings_fixture::save(&env, &settings(Some("/elsewhere/cookies.json".into()))).unwrap();
-    let kept = cookie_fixture::adopt_managed_after_login(&env).unwrap();
-    assert_eq!(kept.as_deref(), Some("/elsewhere/cookies.json"));
-    assert_eq!(
-        settings_fixture::view(&env).twitter_cookies_path.as_deref(),
-        Some("/elsewhere/cookies.json")
-    );
 }
 
 #[test]

@@ -135,6 +135,20 @@ class TwitterSessionStatusTests(unittest.TestCase):
         self.assertEqual(result["status"], "unverified")
         self.assert_no_secrets_or_full_home(json.dumps(result))
 
+    def test_keys_file_inline_cookie_object_is_a_configured_source(self):
+        # Search accepts an inline {auth_token, ct0} object in keys.json; status must agree.
+        write_keys_file_atomic(self.keys_path, {"twitter": {"auth_token": _AUTH, "ct0": _CT0}})
+
+        result = twitter_session_status({})
+
+        self.assertTrue(result["configured"])
+        self.assertEqual(result["source"], "keys_file")
+        self.assertIsNone(result["path_display"])
+        self.assertEqual(result["auth_token_fp"], key_fingerprint(_AUTH))
+        self.assertEqual(result["ct0_fp"], key_fingerprint(_CT0))
+        self.assertEqual(result["status"], "unverified")
+        self.assert_no_secrets_or_full_home(json.dumps(result))
+
     def test_missing_cookie_file_returns_missing_with_redacted_path(self):
         with mock.patch.dict(os.environ, {"TWITTER_COOKIES_PATH": str(self.home / "absent.json")}):
             result = twitter_session_status({})

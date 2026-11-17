@@ -315,19 +315,6 @@ pub mod oauth_login_fixture {
     }
 }
 
-/// Test seam for the managed-cookie adoption after a Chrome login. Not a supported public API.
-#[cfg(feature = "test-fixtures")]
-#[doc(hidden)]
-pub mod cookie_fixture {
-    use crate::RuntimeEnvironment;
-
-    pub fn adopt_managed_after_login(
-        environment: &RuntimeEnvironment,
-    ) -> Result<Option<String>, String> {
-        crate::cookie::adopt_managed_after_login(environment)
-    }
-}
-
 /// Test seam for the X session status command boundary. Not a supported public API.
 #[cfg(feature = "test-fixtures")]
 #[doc(hidden)]

@@ -103,7 +103,13 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     const meter = rec.row.querySelector('[data-provider-meter]');
     if (provider?.balance_supported === false) meter.textContent = '未提供额度';
     else if (![provider?.total?.remaining, provider?.total?.percent].some(Number.isFinite)) meter.textContent = '暂无额度';
-    else meter.replaceChildren(createMeter(doc, provider?.total, { thin: true, label: `${rec.entry.label} 合计余额` }));
+    else {
+      meter.replaceChildren(createMeter(doc, provider?.total, { thin: true, label: `${rec.entry.label} 合计余额` }));
+      // Passive quotas (e.g. Stack Exchange) are only seen after a search; say when they are old.
+      const fetched = Math.max(...(provider?.current || []).map(report => Date.parse(report.fetched_at)).filter(Number.isFinite));
+      const days = Math.floor((Date.now() - fetched) / 86_400_000);
+      if (days >= 1) meter.append(Object.assign(doc.createElement('span'), { className: 'meter-age', textContent: `${days} 天前`, title: `额度数据更新于 ${new Date(fetched).toLocaleString()}` }));
+    }
     const emptyAccount = named.some(account => account.keys.length === 0);
     const partial = provider?.alert === 'needs_credential' && Number.isFinite(provider?.total?.remaining);
     const alertText = provider?.alert === 'needs_credential'
@@ -258,7 +264,8 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
       return setRow(rec, configured ? 'configured' : 'absent', configured ? 'Cookie 路径已配置' : '未配置 Cookie 路径');
     }
     if (view.effective_source !== 'env' && view.store?.state === 'unavailable') return setRow(rec, 'error', 'Key 文件无法读取');
-    if (view.effective_source === 'none') return setRow(rec, 'absent', '未配置');
+    // An optional key only raises the quota: without one the source still works anonymously.
+    if (view.effective_source === 'none') return rec.entry.keyOptional ? setRow(rec, 'keyless', '匿名可用（Key 可选）') : setRow(rec, 'absent', '未配置');
     const labels = { env: '环境变量生效', file: 'Key 文件生效' };
     setRow(rec, 'configured', labels[view.effective_source] || '状态未知');
   }

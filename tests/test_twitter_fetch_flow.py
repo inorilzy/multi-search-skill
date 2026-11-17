@@ -180,7 +180,9 @@ class TwitterFetchFlowTests(unittest.TestCase):
             self.assertFalse(page["truncated"])
             self.assertIn(full_body, page["markdown"])
             self.assertIn(full_reply, page["markdown"])
-            self.assertIn("Replies incomplete", page["markdown"])
+            # The one reported reply was loaded, so the hanging next page only gets the
+            # short settled wait and the thread counts as complete (design choice 3).
+            self.assertNotIn("Replies incomplete", page["markdown"])
             self.assertIn(("reply-next",), api.events)
             source_id = result["results"][0]["source_id"]
             fetched = run_fetch_source(

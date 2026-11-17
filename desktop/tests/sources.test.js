@@ -169,11 +169,13 @@ test('overview, search, filters and keyboard shortcut use real source state', as
   });
   assert.equal(root.querySelector('[data-stat="enabled"]').textContent, '10');
   assert.equal(root.querySelector('[data-stat="configured"]').textContent, '1');
-  assert.equal(root.querySelector('[data-stat="absent"]').textContent, '10');
+  // GitHub, Stack Overflow and Jina work without a key, so they are not "未配置".
+  assert.equal(root.querySelector('[data-stat="absent"]').textContent, '7');
   assert.equal(root.querySelectorAll('[data-source-row][data-expanded="true"]').length, 0, 'entering the page expands nothing');
   root.querySelector('[data-filter="unconfigured"]').click();
   const visible = () => [...root.querySelectorAll('[data-source-row]')].filter(row => !row.hidden);
-  assert.equal(visible().length, 10);
+  assert.equal(visible().length, 7);
+  assert.ok(!visible().some(row => ['stackoverflow', 'github_repos', 'jina'].includes(row.dataset.sourceRow)));
   assert.ok(!visible().some(row => row.dataset.sourceRow === 'hackernews'));
   const search = root.querySelector('[data-search]');
   search.value = 'Cookie';
@@ -515,5 +517,48 @@ test('collapsing the card with an in-flight launch drops the late result and re-
   assert.equal(detailOf(root).querySelector('[data-application-fallback]').hidden, true, 'no stale fallback after re-expand');
   assert.equal(detailOf(root).querySelector('[data-action="application"]').disabled, false, 'button is usable after re-expand');
   assert.doesNotMatch(root.textContent, /late failure/);
+  window.close();
+});
+
+test('an optional-key source without a key is usable anonymously: not 未配置, and its test runs', async () => {
+  const { window, root } = setup();
+  const tested = [];
+  const mounted = await mountSources(root, {
+    settingsView: async () => settings(),
+    credentialStatus: async () => absent,
+    credentialTest: async (...args) => { tested.push(args); return { result: 'success', message: '' }; },
+  });
+  const row = root.querySelector('[data-source-row="stackoverflow"]');
+  assert.equal(row.querySelector('[data-row-status]').dataset.kind, 'keyless');
+  assert.match(row.querySelector('[data-row-status]').textContent, /匿名可用/);
+  assert.doesNotMatch(row.querySelector('[data-row-status]').textContent, /未配置/);
+  await pick(root, 'stackoverflow');
+  const button = detailOf(root).querySelector('[data-action="test"]');
+  assert.equal(button.disabled, false, 'an anonymous test is allowed without a saved key');
+  button.click();
+  await flush2();
+  assert.deepEqual(tested, [['stackoverflow']], 'the anonymous test selects no key');
+  // A required-key source without a key keeps its test disabled in the account view.
+  await pick(root, 'brave');
+  assert.equal(root.querySelector('[data-source-row="brave"] [data-row-status]').dataset.kind, 'absent');
+  mounted.dispose();
+  window.close();
+});
+
+test('a quota older than a day says how old it is', async () => {
+  const { window, root } = setup();
+  const now = Date.now();
+  const report = age => ({ status: 'ok', fetched_at: new Date(now - age).toISOString(), remaining: 297, limit: 300, unit: 'requests', scope: 'key' });
+  const provider = (id, age) => ({ id, balance_supported: true, alert: null, accounts: [{ id: 'default', keys: [], total: {} }],
+    total: { remaining: 297, limit: 300, percent: 99, unit: 'requests' }, current: [report(age)] });
+  const mounted = await mountSources(root, {
+    settingsView: async () => settings(),
+    credentialStatus: async () => absent,
+    usageView: async () => ({ providers: [provider('stackexchange', 4 * 86_400_000 + 60_000), provider('tavily', 3_600_000)] }),
+  });
+  await flush2();
+  assert.match(root.querySelector('[data-source-row="stackoverflow"] [data-provider-meter]').textContent, /4 天前/);
+  assert.doesNotMatch(root.querySelector('[data-source-row="tavily"] [data-provider-meter]').textContent, /天前/);
+  mounted.dispose();
   window.close();
 });

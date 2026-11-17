@@ -110,13 +110,14 @@ login would fail. The record adds `cookies` (`{name: value}`) and `expires`
 (`auth_token`/`ct0` → epoch seconds, `None` for session cookies).
 
 `chrome_login._save_twitter` verifies with xkit `client.user()` before any
-write. It then writes, in order: `~/.multi-search/twitter-cookies.json`, the
-`twitter` reference in keys.json, and `~/.multi-search/twitter-session.json`.
-All three use `write_keys_file_atomic`, the existing 0600 atomic JSON writer;
-a separate writer was rejected. The keys.json reference is skipped, and the
-complete event carries `path_conflict: true`, when `TWITTER_COOKIES_PATH` or
-the `twitter_cookies_path` setting points at another file, or when the config
-cannot be read.
+write. It then stores the normalized cookie object inline in keys.json's
+`twitter` entry (the shape search already accepts) and writes
+`~/.multi-search/twitter-session.json`. Both use `write_keys_file_atomic`, the
+existing 0600 atomic JSON writer. No separate cookie file is written: a second
+copy beside keys.json was rejected by the user. Because `TWITTER_COOKIES_PATH`
+and the `twitter_cookies_path` setting outrank keys.json at runtime, the
+complete event carries `path_conflict: true` when either is set (or the config
+cannot be read); the keys.json entry is still saved.
 
 The metadata format belongs to `providers/xkit.py`. 08b's session status must use
 `read_twitter_session` / `write_twitter_session`, not parse the file itself.

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import time
-from pathlib import Path
 from typing import TextIO
 
 from . import oauth, oauth_store
@@ -29,9 +28,9 @@ def _verify(provider: str, cookie: str, deadline: float) -> dict:
     return fetch_dashboard(cookie, context)
 
 
-_X_VERIFY_FAILED = "X 登录会话验证失败，请确认 Chrome 中已登录 x.com 后重试；原有 Cookie 文件未覆盖。"
+_X_VERIFY_FAILED = "X 登录会话验证失败，请确认 Chrome 中已登录 x.com 后重试；原有 Cookie 未覆盖。"
 _X_STORAGE_FAILED = "无法保存 X 登录会话，请检查本地凭据存储后重试。"
-_X_PATH_CONFLICT = "设置中的 Cookie 路径指向其他文件，本次登录要在设置或桌面端切换后才生效。"
+_X_PATH_CONFLICT = "环境变量或设置中的 Cookie 文件路径优先于 keys.json，清空该路径后本次登录才会生效。"
 
 
 def _verify_twitter(cookies: dict, deadline: float) -> dict:
@@ -60,15 +59,8 @@ def _verify_twitter(cookies: dict, deadline: float) -> dict:
         raise oauth.OAuthFlowError(_X_VERIFY_FAILED, kind="verification") from None
 
 
-def _points_elsewhere(value, managed: Path) -> bool:
-    if not value:
-        return False
-    actual = os.path.normcase(os.path.abspath(os.path.expanduser(str(value))))
-    return actual != os.path.normcase(os.path.abspath(managed))
-
-
 def _save_twitter(record: dict, deadline: float, cancellation, waiting) -> tuple[str, bool]:
-    """Verify, then persist cookies, the keys.json reference and the metadata."""
+    """Verify, then store the cookies inline in keys.json's twitter entry plus metadata."""
     from ..providers import xkit
     from ..state import runtime
     from ..state.key_state import key_fingerprint
@@ -85,20 +77,17 @@ def _save_twitter(record: dict, deadline: float, cancellation, waiting) -> tuple
     account = _verify_twitter(cookies, deadline)
     if cancellation.is_set():
         raise ChromeSessionCancelled()
-    managed = xkit.managed_twitter_cookies_path()
+    # A cookie file path from the environment or settings outranks keys.json at runtime.
     try:
         setting = config_str(runtime.load_config_safe(None), "twitter_cookies_path")
-        conflict = (_points_elsewhere(os.environ.get("TWITTER_COOKIES_PATH"), managed)
-                    or _points_elsewhere(setting, managed))
     except ValueError:
-        conflict = True  # An unreadable config may point anywhere; leave keys.json alone.
+        setting = "unreadable"
+    conflict = bool(os.environ.get("TWITTER_COOKIES_PATH", "").strip() or setting.strip())
     try:
         keys_path = default_keys_file()
-        keys = None if conflict else _read_keys_for_write(keys_path)
-        write_keys_file_atomic(managed, cookies)
-        if keys is not None and keys.get("twitter") != str(managed):
-            keys["twitter"] = str(managed)
-            write_keys_file_atomic(keys_path, keys)
+        keys = _read_keys_for_write(keys_path)
+        keys["twitter"] = cookies
+        write_keys_file_atomic(keys_path, keys)
         xkit.write_twitter_session({
             "source": "chrome", **account, "verified_at": int(time.time()), "status": "valid",
             "auth_token_fp": key_fingerprint(cookies["auth_token"]), "ct0_fp": key_fingerprint(cookies["ct0"]),

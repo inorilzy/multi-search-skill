@@ -721,3 +721,27 @@ test('standalone and grouped keys render remaining-quota progress bars and omit 
   mounted.dispose();
   ctx.close();
 });
+
+test('an optional-key provider with no saved key tests anonymously from its standalone group', async () => {
+  // The row is named after the search source; accounts belong to the stackexchange provider.
+  const groups = [account('default', '默认账号')];
+  const ctx = await setup({ source: 'stackoverflow', groups, overrides: {
+    accountsView: async () => ({ status: 'ready', accounts: { stackexchange: structuredClone(groups) } }),
+    usageView: async () => ({ status: 'ready', providers: [{ id: 'stackexchange', accounts: groups, total }] }),
+  } });
+  await ctx.open();
+  const button = groupFor(ctx, 'default').querySelector('[data-action="test"]');
+  assert.equal(button.disabled, false);
+  button.click();
+  await flush();
+  assert.deepEqual(ctx.calls.filter(call => call[0] === 'test'), [['test', 'stackoverflow']], 'no key is selected and the default key is not required');
+  assert.doesNotMatch(ctx.row.textContent, /请为这个账号添加搜索 Key/);
+  assert.match(ctx.row.textContent, /本次使用 匿名访问（无 Key）/);
+  assert.doesNotMatch(ctx.row.textContent, /本次使用 未配置/);
+  // A required-key provider still asks for a key first.
+  ctx.close();
+  const keyed = await setup({ source: 'tavily', groups: [account('default', '默认账号')] });
+  await keyed.open();
+  assert.equal(groupFor(keyed, 'default').querySelector('[data-action="test"]').disabled, true);
+  keyed.close();
+});

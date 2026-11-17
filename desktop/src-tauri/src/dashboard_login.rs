@@ -61,11 +61,6 @@ impl DashboardLogins {
         drop(sessions);
         if result == Ok(true) {
             manager.invalidate_key_sources();
-            // A managed X login writes its cookies beside the keys file; point the setting at that
-            // copy only when the user has not chosen another cookie file.
-            if provider == "twitter" {
-                crate::cookie::adopt_managed_after_login(&manager.environment)?;
-            }
         }
         result
     }
