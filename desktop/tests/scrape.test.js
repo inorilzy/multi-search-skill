@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { Window } from 'happy-dom';
 import { mountScrape } from '../ui/scrape.js';
 import { managementApi } from '../ui/api.js';
+import { createNavigation } from '../ui/app.js';
+import { pages } from '../ui/pages.js';
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -132,6 +134,122 @@ function api(overrides = {}) {
     ...overrides,
   };
 }
+
+const DESKTOP_CHAIN = ['jina_key', 'jina_anon', 'exa', 'tavily', 'firecrawl_key', 'firecrawl_anon'];
+const EDITED_CHAIN = DESKTOP_CHAIN.filter(name => name !== 'jina_anon');
+
+function setupScrapeNavigation(t, readMemory = async () => memoryView({ rows: [] })) {
+  const { window, root } = setup();
+  const nav = window.document.createElement('nav');
+  root.before(nav);
+  const scrape = pages.find(page => page.id === 'scrape');
+  const cookies = pages.find(page => page.id === 'cookies');
+  const calls = [];
+  let view = settingsView({
+    scrape_backends: DESKTOP_CHAIN,
+    builtin_scrape_backends: DESKTOP_CHAIN,
+    scrape_backend_options: DESKTOP_CHAIN.map(name => ({ name, label: name === 'jina_anon' ? 'Jina Reader（匿名）' : name })),
+  });
+  const app = createNavigation(root, nav, async (command, args) => {
+    calls.push([command, args]);
+    switch (command) {
+      case 'settings_view': return view;
+      case 'scrape_settings_save': return view = { ...view, scrape_backends: args.backends };
+      case 'scrape_memory_view': return readMemory();
+      case 'credential_status': return { ...await api().credentialStatus(args.source), key_application_open_supported: true };
+      case 'cookie_status': return { present: false, mode: 'file', path: null, configured_path: null };
+      default: assert.fail(`unexpected command ${command}`);
+    }
+  }, [scrape, cookies]);
+  t.after(() => { app.dispose(); window.close(); });
+  const q = selector => root.querySelector(selector);
+  const sidebar = id => nav.querySelector(`[data-page="${id}"]`);
+  const disableJina = () => chainButton(root, 'jina_anon', '停用').click();
+  return { window, root, calls, q, sidebar, disableJina, openScrape: () => app.select(scrape) };
+}
+
+test('clicking the current scrape page keeps the six-to-five draft without rereading settings', async t => {
+  const ctx = setupScrapeNavigation(t);
+  await ctx.openScrape();
+  assert.equal(ctx.q('[data-chain-count]').textContent, '6 个后端');
+  ctx.disableJina();
+  assert.equal(ctx.q('[data-chain-count]').textContent, '5 个后端');
+
+  ctx.sidebar('scrape').click();
+  await flush();
+  assert.equal(ctx.calls.filter(([command]) => command === 'settings_view').length, 1);
+  assert.deepEqual(chainNames(ctx.root), EDITED_CHAIN);
+  assert.equal(ctx.q('[data-dirty]').hidden, false);
+});
+
+test('leaving a dirty scrape page offers a safe choice before discarding', async t => {
+  const ctx = setupScrapeNavigation(t);
+  await ctx.openScrape();
+  ctx.disableJina();
+  const cookies = ctx.sidebar('cookies');
+  cookies.click();
+  await flush();
+  assert.equal(ctx.sidebar('scrape').getAttribute('aria-current'), 'page');
+  assert.equal(ctx.calls.some(([command]) => command === 'cookie_status'), false);
+  const cancel = ctx.q('[data-action="cancel-leave-chain"]');
+  assert.equal(ctx.window.document.activeElement, cancel, 'the safe choice has focus');
+  cancel.dispatchEvent(new ctx.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(ctx.q('[data-action="cancel-leave-chain"]'), null);
+  assert.equal(ctx.window.document.activeElement, cookies);
+  assert.deepEqual(chainNames(ctx.root), EDITED_CHAIN);
+  assert.equal(ctx.q('[data-dirty]').hidden, false);
+
+  cookies.click();
+  ctx.q('[data-action="confirm-leave-chain"]').click();
+  await flush();
+  assert.equal(cookies.getAttribute('aria-current'), 'page');
+  ctx.sidebar('scrape').click();
+  await flush();
+  assert.deepEqual(chainNames(ctx.root), DESKTOP_CHAIN, 'only explicit discard restores saved settings');
+  assert.equal(ctx.q('[data-dirty]').hidden, true);
+  assert.equal(ctx.calls.some(([command]) => command === 'scrape_settings_save'), false);
+});
+
+test('scrape draft is protected before a slow site-memory read finishes mounting the page', async t => {
+  const memory = deferred();
+  const ctx = setupScrapeNavigation(t, () => memory.promise);
+  const mounting = ctx.openScrape();
+  try {
+    await flush();
+    ctx.disableJina();
+    ctx.sidebar('cookies').click();
+    await flush();
+    assert.equal(ctx.sidebar('scrape').getAttribute('aria-current'), 'page');
+    const cancel = ctx.q('[data-action="cancel-leave-chain"]');
+    memory.resolve(memoryView({ rows: [] }));
+    await mounting;
+    assert.equal(ctx.window.document.activeElement, cancel, 'late mounting does not steal confirmation focus');
+    cancel.click();
+    assert.deepEqual(chainNames(ctx.root), EDITED_CHAIN);
+  } finally {
+    memory.resolve(memoryView({ rows: [] }));
+    await mounting;
+  }
+});
+
+test('saved scrape chain reads back after switching away and returning', async t => {
+  const ctx = setupScrapeNavigation(t);
+  await ctx.openScrape();
+  ctx.disableJina();
+  ctx.q('[data-action="save"]').click();
+  await flush();
+  assert.deepEqual(ctx.calls.filter(([command]) => command === 'scrape_settings_save'),
+    [['scrape_settings_save', { backends: EDITED_CHAIN }]]);
+  assert.equal(ctx.q('[data-status="save"]').textContent, '已保存。');
+
+  ctx.sidebar('cookies').click();
+  await flush();
+  assert.equal(ctx.sidebar('cookies').getAttribute('aria-current'), 'page');
+  ctx.sidebar('scrape').click();
+  await flush();
+  assert.deepEqual(chainNames(ctx.root), EDITED_CHAIN);
+  assert.equal(ctx.q('[data-dirty]').hidden, true);
+});
 
 test('the backend timeout shows the saved value and saves on its own without touching the chain', async () => {
   const { window, root } = setup();

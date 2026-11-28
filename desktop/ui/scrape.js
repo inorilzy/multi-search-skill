@@ -1,4 +1,4 @@
-import { pageRoot, disposePage } from './dom.js';
+import { confirmInline, pageRoot, disposePage } from './dom.js';
 import { showError } from './api.js';
 import { toMessage } from './errors.js';
 import { createChainSorter } from './scrape-sort.js';
@@ -17,7 +17,12 @@ const providerOf = name => CHANNEL_PROVIDER[name] || name;
 // 旧版本按服务商记下的站点记忆行（拆分通道之前），仍按服务商显示。
 const LEGACY_LABELS = { jina: 'Jina Reader（旧记录）', firecrawl: 'Firecrawl（旧记录）' };
 
-export async function mountScrape(root, api, { number = '06' } = {}) {
+/**
+ * @param {any} root
+ * @param {any} api
+ * @param {{ number?: string, setLeaveGuard?: (guard: (proceed: () => void, trigger: HTMLElement | null) => boolean) => void }} [options]
+ */
+export async function mountScrape(root, api, { number = '06', setLeaveGuard } = {}) {
   root = pageRoot(root);
   const doc = root.ownerDocument;
   root.classList.add('settings-page', 'scrape-page');
@@ -129,6 +134,28 @@ export async function mountScrape(root, api, { number = '06' } = {}) {
   function setDirty(message = '抓取顺序尚未保存') {
     dirty = true;
     updateDraftIndicator(message);
+  }
+
+  function confirmLeave(proceed, trigger) {
+    if (!dirty) return true;
+    if (saving) {
+      text('[data-status="save"]', '正在保存，完成后即可切换页面。');
+      return false;
+    }
+    const holder = q('[data-restore-confirm]');
+    const panel = doc.createElement('div');
+    panel.className = 'inline-confirm';
+    panel.innerHTML = '<p>离开会丢弃未保存的抓取顺序草稿。确定继续吗？</p><div class="run-controls"><button type="button" class="danger" data-action="confirm-leave-chain">丢弃并离开</button><button type="button" data-action="cancel-leave-chain">取消</button></div>';
+    holder.replaceChildren(panel);
+    const close = () => { panel.remove(); restore(); };
+    const restore = confirmInline(panel, close, trigger ?? undefined);
+    panel.querySelector('[data-action="cancel-leave-chain"]').addEventListener('click', close);
+    panel.querySelector('[data-action="confirm-leave-chain"]').addEventListener('click', () => {
+      if (panel.parentElement !== holder) return;
+      close();
+      proceed();
+    });
+    return false;
   }
 
   function inactive() {
@@ -766,6 +793,8 @@ export async function mountScrape(root, api, { number = '06' } = {}) {
   });
   q('[data-scrape-form]').addEventListener('submit', event => { event.preventDefault(); void saveDraft(); });
 
+  // The chain can become editable while the site-memory request is still in flight.
+  setLeaveGuard?.(confirmLeave);
   await Promise.all([refreshChain(true), refreshMemory()]);
   return {
     dispose() { disposePage(root);

@@ -10,9 +10,10 @@ const view = (overrides = {}) => ({ present: false, mode: 'file', path: MANAGED,
 const coded = (code, message = '') => JSON.stringify({ code, message });
 
 // Every test closes its window even when an assertion fails, so a failure reports instead of hanging.
-async function setup(t, overrides = {}) {
+async function setup(t, overrides = {}, navigator) {
   const window = new Window();
   t.after(() => window.close());
+  if (navigator) Object.defineProperty(window, 'navigator', { value: navigator });
   const root = window.document.createElement('div');
   window.document.body.append(root);
   const calls = [];
@@ -24,6 +25,29 @@ async function setup(t, overrides = {}) {
   });
   return { window, root, calls, mounted, q: selector => root.querySelector(selector) };
 }
+
+for (const [platform, navigator, path] of [
+  ['macOS', { platform: 'MacIntel' }, '/Users/yourname/Downloads/twitter-cookies.json'],
+  ['macOS user-agent fallback', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' }, '/Users/yourname/Downloads/twitter-cookies.json'],
+  ['Windows', { platform: 'Win32' }, 'D:/secure/twitter-cookies.json'],
+  ['Windows client hints', { userAgentData: { platform: 'Windows' } }, 'D:/secure/twitter-cookies.json'],
+  ['Linux', { platform: 'Linux x86_64' }, '/home/yourname/Downloads/twitter-cookies.json'],
+]) {
+  test(`cookie path example follows ${platform}`, async t => {
+    const ctx = await setup(t, {}, navigator);
+    assert.equal(ctx.q('[data-cookie-path]').placeholder, `例如 ${path}`);
+    assert.equal(ctx.q('[data-cookie-path]').value, '');
+  });
+}
+
+test('blank cookie import still requires a path despite the example', async t => {
+  const ctx = await setup(t, {}, { platform: 'MacIntel' });
+  ctx.q('[data-cookie-path]').value = '  ';
+  ctx.q('[data-cookie-import]').click();
+  assert.match(ctx.q('[data-cookie-error]').textContent, /请先填写待导入文件路径/);
+  assert.equal(ctx.q('[data-cookie-confirm-yes]'), null);
+  assert.deepEqual(ctx.calls, ['status']);
+});
 
 test('cookie page loads status only and requires confirmation before import', async t => {
   const ctx = await setup(t);

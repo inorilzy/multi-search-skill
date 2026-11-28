@@ -24,8 +24,11 @@ export function createNavigation(root, nav, invoke, pageList = pages, usageRefre
   const api = usageRefresh?.api || (invoke ? managementApi(invoke) : null);
   if (usageRefresh) void usageRefresh.start();
   let generation = 0;
+  let currentId = null;
   let mounted = null;
   let controller = null;
+  /** @type {((proceed: () => void, trigger: HTMLElement | null) => boolean) | null} */
+  let canLeave = null;
 
   function markCurrent(id) {
     for (const button of nav.children) button.setAttribute('aria-current', button.dataset.page === id ? 'page' : 'false');
@@ -64,8 +67,20 @@ export function createNavigation(root, nav, invoke, pageList = pages, usageRefre
     root.replaceChildren(section);
   }
 
-  async function select(page, { moveFocus = true } = {}) {
+  async function select(page, { moveFocus = true, trigger = null } = {}) {
+    if (canLeave && page.id === currentId) return;
+    const previous = generation;
+    const proceed = () => {
+      if (previous === generation) return mountPage(page, moveFocus);
+    };
+    if (canLeave && !canLeave(proceed, trigger)) return;
+    await proceed();
+  }
+
+  async function mountPage(page, moveFocus) {
     const token = ++generation;
+    currentId = page.id;
+    canLeave = null;
     controller?.abort();
     controller = new AbortController();
     safeDispose(mounted);
@@ -85,6 +100,9 @@ export function createNavigation(root, nav, invoke, pageList = pages, usageRefre
     try {
       const instance = await page.mount(container, api, {
         number: page.number, signal: controller.signal, usageRefresh,
+        setLeaveGuard: guard => {
+          if (token === generation) canLeave = guard;
+        },
         navigate: id => {
           if (token !== generation) return;
           const target = pageList.find(item => item.id === id);
@@ -96,9 +114,12 @@ export function createNavigation(root, nav, invoke, pageList = pages, usageRefre
         return;
       }
       mounted = instance;
-      announcePage(root, page, { moveFocus });
+      const keepFocus = canLeave && container.contains(doc.activeElement);
+      announcePage(root, page, { moveFocus: moveFocus && !keepFocus });
     } catch (error) {
       if (token !== generation) return;
+      currentId = null;
+      canLeave = null;
       showMountFailure(page, error, () => { void select(page); });
     }
   }
@@ -111,7 +132,7 @@ export function createNavigation(root, nav, invoke, pageList = pages, usageRefre
     number.textContent = page.number;
     number.setAttribute('aria-hidden', 'true');
     button.append(number, doc.createTextNode(page.label));
-    button.addEventListener('click', () => { void select(page); });
+    button.addEventListener('click', () => { void select(page, { trigger: button }); });
     nav.append(button);
   }
 
@@ -119,6 +140,8 @@ export function createNavigation(root, nav, invoke, pageList = pages, usageRefre
     select,
     dispose() {
       generation += 1;
+      currentId = null;
+      canLeave = null;
       usageRefresh?.dispose();
       controller?.abort();
       safeDispose(mounted);

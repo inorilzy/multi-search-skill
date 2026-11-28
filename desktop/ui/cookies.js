@@ -11,6 +11,11 @@ const MANAGED_FILE = '~/.multi-search/twitter-cookies.json';
 export async function mountCookies(root, api, { number = '07' } = {}) {
   root = pageRoot(root);
   const doc = root.ownerDocument;
+  const navigator = /** @type {any} */ (doc.defaultView?.navigator);
+  const platform = navigator?.userAgentData?.platform || navigator?.platform || navigator?.userAgent || '';
+  let pathExample = '/home/yourname/Downloads/twitter-cookies.json';
+  if (/mac/i.test(platform)) pathExample = '/Users/yourname/Downloads/twitter-cookies.json';
+  if (/windows|^win(?:32|64)$/i.test(platform)) pathExample = 'D:/secure/twitter-cookies.json';
   root.innerHTML = `<section class="heading"><p class="eyebrow">${number} / COOKIES</p><h1 tabindex="-1">Cookie 导入。</h1>
       <p>校验 Twitter / X 的 Cookie 文件后复制到 ${MANAGED_FILE}，并把设置中的 Cookie 文件路径指向它。</p></section>
     <section class="panel ms-form"><div class="section-title"><div><h2>Twitter / X Cookie</h2><p class="section-sub">当前 Cookie 状态</p></div><span class="eyebrow">FILE</span></div>
@@ -19,7 +24,7 @@ export async function mountCookies(root, api, { number = '07' } = {}) {
       <button type="button" data-cookie-refresh>刷新状态</button></div>
     <p class="note" data-cookie-configured></p>
     <p class="note">Cookie 以明文保存在 ${MANAGED_FILE}（仅当前用户可读写）。文件需要包含 auth_token 与 ct0，支持浏览器插件导出的 Cookie 列表。</p>
-    <label class="field"><span>待导入的 Cookie 文件路径</span><input data-cookie-path type="text" autocomplete="off" spellcheck="false" placeholder="例如 D:/secure/twitter-cookies.json"></label>
+    <label class="field"><span>待导入的 Cookie 文件路径</span><input data-cookie-path type="text" autocomplete="off" spellcheck="false" placeholder="例如 ${pathExample}"></label>
     <div class="run-controls form-actions"><button type="button" class="primary" data-cookie-import disabled>导入 Cookie</button><button type="button" class="danger-outline" data-cookie-delete disabled>删除</button></div>
     <p class="error-message" data-cookie-error role="alert"></p><div data-cookie-confirm></div>
     <p class="note">导入不会修改或删除原文件，请自行处理原文件；本页不读取或显示 Cookie 内容。删除只移除 ${MANAGED_FILE}，并在设置指向它时清空 Cookie 文件路径。</p></section>`;
