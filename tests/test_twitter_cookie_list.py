@@ -178,7 +178,7 @@ class TwitterCookieListNormalizationTests(unittest.TestCase):
         self.assertNotIn("ct0", message)
 
     def test_missing_file_still_raises_twitter_cookies_missing_with_short_home_path(self):
-        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
             missing = Path(home) / ".mcp-twikit" / "cookies.json"
             with self.assertRaises(TwitterCookiesMissing) as ctx:
                 load_twitter_cookies(str(missing))

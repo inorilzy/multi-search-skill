@@ -101,7 +101,7 @@ class TwitterSessionStatusTests(unittest.TestCase):
 
         self.assertTrue(result["configured"])
         self.assertEqual(result["source"], "env")
-        self.assertEqual(result["path_display"], "~/env-cookies.json")
+        self.assertEqual(result["path_display"], os.path.join("~", "env-cookies.json"))
         self.assertEqual(result["auth_token_fp"], key_fingerprint(_AUTH))
         self.assertEqual(result["ct0_fp"], key_fingerprint(_CT0))
         self.assertEqual(result["status"], "unverified")
@@ -116,7 +116,7 @@ class TwitterSessionStatusTests(unittest.TestCase):
 
         self.assertTrue(result["configured"])
         self.assertEqual(result["source"], "settings")
-        self.assertEqual(result["path_display"], "~/settings-cookies.json")
+        self.assertEqual(result["path_display"], os.path.join("~", "settings-cookies.json"))
         self.assertEqual(result["auth_token_fp"], key_fingerprint(_AUTH))
         self.assertEqual(result["status"], "unverified")
         self.assert_no_secrets_or_full_home(json.dumps(result))
@@ -129,7 +129,7 @@ class TwitterSessionStatusTests(unittest.TestCase):
 
         self.assertTrue(result["configured"])
         self.assertEqual(result["source"], "keys_file")
-        self.assertEqual(result["path_display"], "~/keys-cookies.json")
+        self.assertEqual(result["path_display"], os.path.join("~", "keys-cookies.json"))
         self.assertEqual(result["auth_token_fp"], key_fingerprint(_AUTH))
         self.assertEqual(result["ct0_fp"], key_fingerprint(_CT0))
         self.assertEqual(result["status"], "unverified")
@@ -155,7 +155,7 @@ class TwitterSessionStatusTests(unittest.TestCase):
 
         self.assertFalse(result["configured"])
         self.assertEqual(result["source"], "env")
-        self.assertEqual(result["path_display"], "~/absent.json")
+        self.assertEqual(result["path_display"], os.path.join("~", "absent.json"))
         self.assertEqual(result["status"], "missing")
         self.assert_no_secrets_or_full_home(json.dumps(result))
 
@@ -166,7 +166,7 @@ class TwitterSessionStatusTests(unittest.TestCase):
 
         self.assertFalse(result["configured"])
         self.assertEqual(result["source"], "env")
-        self.assertEqual(result["path_display"], "~/env-cookies.json")
+        self.assertEqual(result["path_display"], os.path.join("~", "env-cookies.json"))
         self.assertEqual(result["status"], "error")
         self.assertTrue(result.get("error"))
         self.assert_no_secrets_or_full_home(json.dumps(result))
@@ -374,7 +374,7 @@ class TwitterSessionCliTests(unittest.TestCase):
         self.assertEqual(payload, {
             "configured": True,
             "source": "keys_file",
-            "path_display": "~/.multi-search/twitter-cookies.json",
+            "path_display": os.path.join("~", ".multi-search", "twitter-cookies.json"),
             "auth_token_fp": key_fingerprint(_AUTH),
             "ct0_fp": key_fingerprint(_CT0),
             "screen_name": "handle",
@@ -405,7 +405,7 @@ class TwitterSessionCliTests(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         payload = json.loads(stdout)
         self.assertEqual(payload["source"], "settings")
-        self.assertEqual(payload["path_display"], "~/custom-cookies.json")
+        self.assertEqual(payload["path_display"], os.path.join("~", "custom-cookies.json"))
         self.assertEqual(payload["status"], "valid")
         self.assertEqual(payload["screen_name"], "cli_user")
         self.assertNotIn(_OTHER_AUTH, stdout)
