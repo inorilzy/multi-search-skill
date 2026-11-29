@@ -8,6 +8,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [desktop-release-0.4.3.md](desktop-release-0.4.3.md) | X 登录与帖子抓取、Cookie 导入和抓取设置草稿修复。 |
 | [desktop-release-0.4.2.md](desktop-release-0.4.2.md) | 三平台桌面版 0.4.2 的账号与用量、搜索可视化、SerpApi 链接还原及验证边界。 |
 | [desktop-release-0.4.1.md](desktop-release-0.4.1.md) | 三平台桌面版 0.4.1 的安装、打包修复与验证边界。 |
 | [desktop-release-0.4.0.md](desktop-release-0.4.0.md) | 三平台桌面版 0.4.0 的安装包、签名状态与验证边界。 |
