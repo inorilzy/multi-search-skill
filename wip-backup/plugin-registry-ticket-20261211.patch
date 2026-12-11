@@ -1,0 +1,212 @@
+commit c8931374a41bdc1742dbd0ad7f3de283730ce6e4
+Author: inorilzy <inorilzy@inorilzydeMac-Mini.local>
+Date:   Fri Dec 11 05:53:32 2026 -0600
+
+    wip: save plugin registry worktree changes before machine reset
+
+diff --git a/multi_search_mcp/src/plugins/DESIGN.md b/multi_search_mcp/src/plugins/DESIGN.md
+index c041ebb..2b1cd42 100644
+--- a/multi_search_mcp/src/plugins/DESIGN.md
++++ b/multi_search_mcp/src/plugins/DESIGN.md
+@@ -29,6 +29,33 @@ only; entry points and external plugin loading were rejected as out of scope.
+   support/backend imports need declarations before the dispatcher is loaded.
+   The historical `scrape.scrape.ScrapeBackendSpec` import remains available.
+ 
++## Platform scrapers
++
++`PlatformScraperSpec(name, matches, validate, scrape, credential_entries,
++cache_scope_prefix, excludes_prefetched_body=True)` is a frozen dataclass for a
++dedicated scraper that owns every URL it matches, ahead of the scrape chain.
++`ProviderPlugin.platform_scraper` defaults to `None`; only `twitter` declares
++one today. `name` is the via/backend/site-memory name. `matches(url)` is a pure
++URL test with no DNS or network. `validate(url)` returns the safe URL or raises
++`UrlSecurityError`/`ValueError`. `scrape(url, credential, *, timeout, deadline)`
++returns the raw scrape result. `credential_entries` lists the runtime key names
++that affect the body, in resolution order, and forms the cache scope together
++with `cache_scope_prefix` (`twitter-detail-v1:` for X, unchanged).
++`excludes_prefetched_body` means search-provided bodies for those URLs are never
++reused.
++
++`platform_scraper_for(url)` returns the first declaration, in `builtin_plugins()`
++order, whose `matches(url)` is true, or `None`. It rereads the plugins on every
++call; caching was rejected for the same stale-snapshot reason as the registry.
++
++The implementation stays in `scrape/scrapers/twitter.py`. The declaration's
++lambdas import that module and read `is_twitter_url`, `validate_twitter_url` and
++`scrape_url_twitter` at call time, like `search_specs`: existing tests patch
++those historical symbols. Binding the functions directly, or moving them into
++the plugin, was rejected for that reason, and importing `scrape.scrape` from the
++declaration remains rejected (see above). The credential parameter is a generic
++name so call sites need no platform-specific keyword; X maps it to `cookies=`.
++
+ ## Balance and auth extensions
+ 
+ `AuthMethod(type, label, credential, purpose="search_key")` is a frozen
+diff --git a/multi_search_mcp/src/plugins/base.py b/multi_search_mcp/src/plugins/base.py
+index 0410953..392757c 100644
+--- a/multi_search_mcp/src/plugins/base.py
++++ b/multi_search_mcp/src/plugins/base.py
+@@ -87,6 +87,26 @@ class ScrapeBackendSpec:
+     legacy_channels: tuple[str, ...] = ()
+ 
+ 
++@dataclass(frozen=True)
++class PlatformScraperSpec:
++    """A dedicated scraper that owns every URL it matches, ahead of the scrape chain.
++
++    ``matches`` is a pure URL test (no DNS or network). ``validate`` returns the
++    safe URL or raises UrlSecurityError/ValueError. ``scrape`` is called as
++    ``(url, credential, *, timeout, deadline)`` and returns a raw scrape result.
++    ``credential_entries`` are runtime key names that affect the body, in
++    resolution order; they also form the cache scope.
++    """
++
++    name: str
++    matches: Callable[[str], bool]
++    validate: Callable[[str], str]
++    scrape: Callable[..., dict]
++    credential_entries: tuple[str, ...]
++    cache_scope_prefix: str
++    excludes_prefetched_body: bool = True
++
++
+ @dataclass(frozen=True)
+ class ProviderPlugin:
+     id: str
+@@ -105,6 +125,7 @@ class ProviderPlugin:
+     balance_fallback_credential: str | None = None
+     search_specs: Callable[[], tuple[ProviderSpec, ...]] | None = None
+     scrape_backends: tuple[ScrapeBackendSpec, ...] = ()
++    platform_scraper: PlatformScraperSpec | None = None
+ 
+     def __post_init__(self) -> None:
+         if self.balance_credential is None:
+diff --git a/multi_search_mcp/src/plugins/builtin/twitter.py b/multi_search_mcp/src/plugins/builtin/twitter.py
+index da03ad0..5ed56f1 100644
+--- a/multi_search_mcp/src/plugins/builtin/twitter.py
++++ b/multi_search_mcp/src/plugins/builtin/twitter.py
+@@ -1,5 +1,5 @@
+ """Twitter / X provider declaration."""
+-from ..base import AuthMethod, ProviderPlugin
++from ..base import AuthMethod, PlatformScraperSpec, ProviderPlugin
+ 
+ 
+ def search_specs():
+@@ -21,6 +21,26 @@ def search_specs():
+     )
+ 
+ 
++def _scraper():
++    # Late import: callers patch these historical symbols, and importing the
++    # scraper here must not pull in scrape.scrape at declaration time.
++    from ...scrape.scrapers import twitter
++
++    return twitter
++
++
++PLATFORM_SCRAPER = PlatformScraperSpec(
++    name='twitter',
++    matches=lambda url: _scraper().is_twitter_url(url),
++    validate=lambda url: _scraper().validate_twitter_url(url),
++    scrape=lambda url, credential, *, timeout, deadline: _scraper().scrape_url_twitter(
++        url, cookies=credential, timeout=timeout, deadline=deadline,
++    ),
++    credential_entries=('twitter_cookies_path', 'twitter', 'twitter_cookies'),
++    cache_scope_prefix='twitter-detail-v1:',
++)
++
++
+ PLUGIN = ProviderPlugin(
+     id='twitter',
+     label='Twitter / X',
+@@ -31,4 +51,5 @@ PLUGIN = ProviderPlugin(
+         AuthMethod("api", "Cookie 凭据", "twitter"),
+     ),
+     balance_note='Twitter / X 仅支持 Cookie 登录，搜索无余额查询接口。',
++    platform_scraper=PLATFORM_SCRAPER,
+ )
+diff --git a/multi_search_mcp/src/plugins/registry.py b/multi_search_mcp/src/plugins/registry.py
+index c8b5aa5..d50bd5a 100644
+--- a/multi_search_mcp/src/plugins/registry.py
++++ b/multi_search_mcp/src/plugins/registry.py
+@@ -1,5 +1,5 @@
+ """Deterministic built-in declarations; no discovery or external loading."""
+-from .base import ProviderPlugin, ScrapeBackendSpec
++from .base import PlatformScraperSpec, ProviderPlugin, ScrapeBackendSpec
+ from .builtin import (
+     baidu,
+     brave,
+@@ -45,3 +45,12 @@ def builtin_scrape_backends(*, legacy: bool = False) -> tuple[ScrapeBackendSpec,
+         if bool(spec.legacy_channels) == legacy
+     )
+     return tuple(sorted(specs, key=lambda spec: spec.order))
++
++
++def platform_scraper_for(url: str) -> PlatformScraperSpec | None:
++    """Return the first platform scraper, in plugin order, that owns ``url``."""
++    for plugin in builtin_plugins():
++        spec = plugin.platform_scraper
++        if spec is not None and spec.matches(url):
++            return spec
++    return None
+diff --git a/tests/test_plugins_registry.py b/tests/test_plugins_registry.py
+index f1cc66e..4e84a2c 100644
+--- a/tests/test_plugins_registry.py
++++ b/tests/test_plugins_registry.py
+@@ -13,7 +13,10 @@ from multi_search_mcp.src.plugins import (
+     get_plugin,
+ )
+ from multi_search_mcp.src.plugins import base
++from multi_search_mcp.src.plugins import registry as plugin_registry
++from multi_search_mcp.src.plugins.builtin import twitter as twitter_plugin
+ from multi_search_mcp.src.scrape import scrape
++from multi_search_mcp.src.scrape.scrapers import twitter as twitter_scraper
+ from multi_search_mcp.src.search import registry
+ from multi_search_mcp.src.search.capabilities import PROVIDER_CAPABILITIES
+ from multi_search_mcp.src.search.search_runner import SearchContext, SearchRunnerConfig
+@@ -182,6 +185,45 @@ class PluginRegistryTests(unittest.TestCase):
+                 self.assertEqual(fake.call_args.args[:2], (url, expected_key))
+ 
+ 
++class PlatformScraperTests(unittest.TestCase):
++    def test_twitter_declares_the_platform_scraper(self):
++        spec = twitter_plugin.PLUGIN.platform_scraper
++        self.assertIsInstance(spec, base.PlatformScraperSpec)
++        self.assertEqual(spec.name, "twitter")
++        self.assertEqual(spec.credential_entries, ("twitter_cookies_path", "twitter", "twitter_cookies"))
++        self.assertEqual(spec.cache_scope_prefix, "twitter-detail-v1:")
++        self.assertTrue(spec.excludes_prefetched_body)
++
++    def test_platform_scraper_for_matches_only_twitter_post_urls(self):
++        spec = twitter_plugin.PLUGIN.platform_scraper
++        for url in ("https://x.com/user/status/123", "https://twitter.com/user/status/123",
++                    "https://mobile.x.com/user/status/123", "https://mobile.twitter.com/user/status/123"):
++            with self.subTest(url=url):
++                self.assertIs(plugin_registry.platform_scraper_for(url), spec)
++        for url in ("https://example.com/a", "https://notx.com/user/status/123", "ftp://x.com/a/status/1"):
++            with self.subTest(url=url):
++                self.assertIsNone(plugin_registry.platform_scraper_for(url))
++
++    def test_only_twitter_declares_a_platform_scraper(self):
++        self.assertEqual([plugin.id for plugin in builtin_plugins() if plugin.platform_scraper is not None],
++                         ["twitter"])
++
++    def test_lambdas_resolve_patched_scraper_symbols_at_call_time(self):
++        spec = plugin_registry.platform_scraper_for("https://x.com/user/status/123")
++        with (
++            mock.patch.object(twitter_scraper, "is_twitter_url", return_value=False),
++            mock.patch.object(twitter_scraper, "validate_twitter_url", return_value="safe") as validate,
++            mock.patch.object(twitter_scraper, "scrape_url_twitter", return_value={"markdown": "x"}) as fake,
++        ):
++            self.assertIsNone(plugin_registry.platform_scraper_for("https://x.com/user/status/123"))
++            self.assertEqual(spec.validate("https://x.com/user/status/123"), "safe")
++            self.assertEqual(spec.scrape("https://x.com/user/status/123", {"ct0": "c"},
++                                         timeout=3, deadline=9.5), {"markdown": "x"})
++        validate.assert_called_once_with("https://x.com/user/status/123")
++        fake.assert_called_once_with("https://x.com/user/status/123", cookies={"ct0": "c"},
++                                     timeout=3, deadline=9.5)
++
++
+ class BalanceContractTests(unittest.TestCase):
+     def test_report_to_dict_is_json_serializable_without_losing_unknowns(self):
+         report = BalanceReport(
