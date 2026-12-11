@@ -1,0 +1,70 @@
+commit 221d2fbf41a96ca3f676b98c31e8131cdc4947a3
+Merge: 7944b2f 569ea1a
+Author: git stash <git@stash>
+Date:   Tue Nov 10 22:42:43 2026 -0600
+
+    On ticket/r-1043ba152f664b0a51d7/t-51c7e6541d215868ea2ed4a8: t06 plan files temporary
+
+diff --cc multi_search_mcp/src/multi_search.py
+index b34f418,b34f418..97f84cb
+--- a/multi_search_mcp/src/multi_search.py
++++ b/multi_search_mcp/src/multi_search.py
+@@@ -62,6 -62,6 +62,7 @@@ def run_multi_search(request: MultiSear
+          config=config,
+          query_runs_observer=query_runs.extend,
+          reranker=reranker,
+++        plan=plan,
+          scrape_chars=request.scrape_chars, scrape_timeout=request.scrape_timeout,
+          scrape_concurrency=request.scrape_concurrency,
+      )
+@@@ -96,6 -96,6 +97,9 @@@
+              request.query, raw_counts=raw_counts,
+              show_answer=plan.show_answer, show_snippet=plan.show_snippet,
+              degradation=response["diagnostics"]["route_degradation"],
+++            # The core reports the ranking mode it actually applied; forwarding
+++            # it keeps Markdown's 排序 line consistent with JSON on RRF fallback.
+++            ranking=response,
+          ) + format_scrapes(response["scrapes"], max_chars=plan.scrape_chars)
+          # Rendered Markdown owns the bodies in these modes; JSON rows retain
+          # source references and fetch metadata without another copy of the text.
+diff --cc multi_search_mcp/src/search/candidates.py
+index 25fc885,25fc885..2e995fe
+--- a/multi_search_mcp/src/search/candidates.py
++++ b/multi_search_mcp/src/search/candidates.py
+@@@ -63,8 -63,8 +63,13 @@@ def run_search_candidates
+      prefetched_bodies: dict[str, str] | None = None,
+      persist_bodies: bool = True,
+      reranker=None,
+++    plan=None,
+  ) -> dict:
+--    """Return compact SearchHits and optionally fill the selected-body map."""
+++    """Return compact SearchHits and optionally fill the selected-body map.
+++
+++    ``plan`` is an already resolved plan for this request; callers that need
+++    the same plan for presentation reuse it so one request resolves it once.
+++    """
+      if isinstance(request, dict):
+          request = SearchWebRequest(**request)
+      if not request.query:
+@@@ -89,16 -89,16 +94,11 @@@
+      query_weights = query_policy.weights(queries, query_plan.primary_query)
+      debug_log.log_query_plan(request, expand, query_plan, query_policy, query_weights)
+  
+--    plan = resolve_search_plan(
+--        SearchPlanRequest(
+--            route=request.route,
+--            count=request.count,
+--            sources=request.sources,
+--            timeout=request.timeout,
+--            output="json",
+--        ),
+--        resolved_config,
+--    )
+++    if plan is None:
+++        plan = resolve_search_plan(SearchPlanRequest(
+++            route=request.route, count=request.count, sources=request.sources,
+++            timeout=request.timeout, output="json",
+++        ), resolved_config)
+      if keys is None:
+          loaded = runtime.load_runtime_key_context(resolved_config)
+          runtime_keys, runtime_key_errors = loaded.keys, loaded.errors
