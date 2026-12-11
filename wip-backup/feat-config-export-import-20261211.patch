@@ -1,0 +1,1423 @@
+commit 444fac9995220ef649f07a9116accce5ec392259
+Author: inorilzy <inorilzy@inorilzydeMac-Mini.local>
+Date:   Fri Dec 11 05:53:14 2026 -0600
+
+    wip: save config export/import implementation before machine reset
+
+diff --git a/README.md b/README.md
+index 60e17c6..5a1a4ac 100644
+--- a/README.md
++++ b/README.md
+@@ -50,7 +50,7 @@ CLI 子命令是 `search`、`fetch`、`read`、`doctor`、`sources`、`keys stat
+ 
+ ## 桌面管理（Tauri 管理台）
+ 
+-`desktop/` 是 Tauri 2 管理台，共 8 个页面，负责本机 CLI、Skill、凭据、搜索与抓取配置；它不提供搜索 UI，也不修改系统级设置。设置保存在与 CLI 共用的 `~/.multi-search/config.sqlite`，Key 保存在 `~/.multi-search/keys.json`。
++`desktop/` 是 Tauri 2 管理台，共 9 个页面，负责本机 CLI、Skill、凭据、搜索与抓取配置；它不提供搜索 UI，也不修改系统级设置。设置保存在与 CLI 共用的 `~/.multi-search/config.sqlite`，Key 保存在 `~/.multi-search/keys.json`。
+ 
+ | 页面 | 能力 |
+ |---|---|
+@@ -62,6 +62,7 @@ CLI 子命令是 `search`、`fetch`、`read`、`doctor`、`sources`、`keys stat
+ | 06 搜索设置 | 读写默认路由、全局超时（1–90 秒）、同一网站最多条数（1–15，默认 3）和路由组：可新建、编辑、复制、删除分组（标识、名称、搜索源、可继承的独立超时），或恢复内置五组；分组以卡片列出，编辑器在该卡片下就地展开，搜索源支持全选、全不选与反选批量勾选；全局禁用的搜索源保留为组员但执行时跳过。另有「模型重排」开关（默认关闭）：开启后填写 System One 的 Base URL 与模型名（必填）、Jev 与 RRF 的排序权重滑块（默认各 50%）以及候选数 / 批量 / 超时高级项，写入配置块的 `ranking` 键；保存时只写入已知 `ranking` 键、丢弃未知字段（重新保存即可自愈），非法的已存 `ranking` 块回退默认值并提示。API 密钥单独保存到 `~/.multi-search/keys.json` 的 `systemone` 条目（Unix 上为 0600），不写进设置，也从不回显；环境变量 `SYSTEMONE_API_KEY` 优先。另可填写 Twitter Cookie 文件路径，并显示配置数据库路径与来源；配置无法读取时禁止保存。 |
+ | 07 抓取设置 | 编辑通用网页抓取的 fallback 顺序（抓取链，`jina`/`exa`/`tavily`/`firecrawl` 的有序子集，可停用、恢复默认顺序）和单个后端时限（`scrape_backend_timeout`，默认 10 秒，立即保存）；查看站点抓取记忆（各后端成功/失败/拦截/超时、冷却与手动偏好），可为站点固定后端或按站点重置。Twitter/X 按域名固定使用专用抓取器，不受抓取链影响。 |
+ | 08 Cookie 导入 | 用户显式确认后，把选定的 Twitter/X Cookie JSON 校验并复制到 `~/.multi-search/twitter-cookies.json`（0600），同时设置 `twitter_cookies_path`；删除只移除这份副本。原文件不修改也不删除，本页不显示 Cookie 内容。 |
++| 09 配置迁移 | 把 `keys.json`（全部 Key 与账号）、`oauth.json`（登录令牌与仅查余额凭据）、设置记录和 `twitter-session.json` 导出为一个口令加密文件（Argon2id + AES-256-GCM，0600，写到「下载」目录），用于换电脑；本机专属的 `twitter_cookies_path` 不导出。导入需显式确认，按服务商合并：文件中的条目覆盖本机同名条目，`accounts` 按服务商替换，设置按字段覆盖，其余保留；被改动的原文件先备份为 `.bak`（设置备份为 `settings.json.bak`），口令错误或文件被改动时不写入任何内容。 |
+ 
+ 受管 CLI 与 Skill 都以“先校验、再写入”为前提：bundle 的信任锚是 `scripts/build_cli_bundle.py` 生成、由 `desktop/src-tauri/build.rs` 编译进二进制的 manifest SHA-256；Skill 以 `skills/multi-search/` 为唯一权威源，受管版本由打包内容哈希派生。桌面端只运行受管目录（验证通过时优先于 PATH 中的同名文件）或 PATH 中发现的 CLI，前端不能指定可执行路径；子进程只拿到非敏感的基础环境变量和本次所需的 key。取消/关闭只结束本次 Windows Job Object 归属的执行和子进程，独立终端 CLI 不受影响。
+ 
+diff --git a/desktop/src-tauri/Cargo.lock b/desktop/src-tauri/Cargo.lock
+index 0e43f36..0afca19 100644
+--- a/desktop/src-tauri/Cargo.lock
++++ b/desktop/src-tauri/Cargo.lock
+@@ -8,6 +8,41 @@ version = "2.0.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+ 
++[[package]]
++name = "aead"
++version = "0.5.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
++dependencies = [
++ "crypto-common",
++ "generic-array",
++]
++
++[[package]]
++name = "aes"
++version = "0.8.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
++dependencies = [
++ "cfg-if",
++ "cipher",
++ "cpufeatures",
++]
++
++[[package]]
++name = "aes-gcm"
++version = "0.10.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1"
++dependencies = [
++ "aead",
++ "aes",
++ "cipher",
++ "ctr",
++ "ghash",
++ "subtle",
++]
++
+ [[package]]
+ name = "ahash"
+ version = "0.8.12"
+@@ -59,6 +94,18 @@ version = "1.0.104"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+ 
++[[package]]
++name = "argon2"
++version = "0.5.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
++dependencies = [
++ "base64ct",
++ "blake2",
++ "cpufeatures",
++ "password-hash",
++]
++
+ [[package]]
+ name = "atk"
+ version = "0.18.2"
+@@ -112,6 +159,12 @@ version = "0.23.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+ 
++[[package]]
++name = "base64ct"
++version = "1.8.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
++
+ [[package]]
+ name = "bitflags"
+ version = "1.3.2"
+@@ -127,6 +180,15 @@ dependencies = [
+  "serde_core",
+ ]
+ 
++[[package]]
++name = "blake2"
++version = "0.10.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
++dependencies = [
++ "digest",
++]
++
+ [[package]]
+ name = "block-buffer"
+ version = "0.10.4"
+@@ -315,6 +377,16 @@ dependencies = [
+  "windows-link 0.2.1",
+ ]
+ 
++[[package]]
++name = "cipher"
++version = "0.4.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
++dependencies = [
++ "crypto-common",
++ "inout",
++]
++
+ [[package]]
+ name = "combine"
+ version = "4.6.7"
+@@ -421,6 +493,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
+ dependencies = [
+  "generic-array",
++ "rand_core 0.6.4",
+  "typenum",
+ ]
+ 
+@@ -461,6 +534,15 @@ dependencies = [
+  "syn 2.0.119",
+ ]
+ 
++[[package]]
++name = "ctr"
++version = "0.9.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
++dependencies = [
++ "cipher",
++]
++
+ [[package]]
+ name = "darling"
+ version = "0.23.0"
+@@ -525,6 +607,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
+ dependencies = [
+  "block-buffer",
+  "crypto-common",
++ "subtle",
+ ]
+ 
+ [[package]]
+@@ -1000,6 +1083,16 @@ dependencies = [
+  "r-efi 6.0.0",
+ ]
+ 
++[[package]]
++name = "ghash"
++version = "0.5.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
++dependencies = [
++ "opaque-debug",
++ "polyval",
++]
++
+ [[package]]
+ name = "gio"
+ version = "0.18.4"
+@@ -1466,6 +1559,15 @@ dependencies = [
+  "cfb",
+ ]
+ 
++[[package]]
++name = "inout"
++version = "0.1.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
++dependencies = [
++ "generic-array",
++]
++
+ [[package]]
+ name = "ipnet"
+ version = "2.12.2"
+@@ -1764,6 +1866,8 @@ dependencies = [
+ name = "multi-search-desktop"
+ version = "0.4.2"
+ dependencies = [
++ "aes-gcm",
++ "argon2",
+  "rusqlite",
+  "serde",
+  "serde_json",
+@@ -1982,6 +2086,12 @@ version = "1.21.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+ 
++[[package]]
++name = "opaque-debug"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
++
+ [[package]]
+ name = "option-ext"
+ version = "0.2.0"
+@@ -2036,6 +2146,17 @@ dependencies = [
+  "windows-link 0.2.1",
+ ]
+ 
++[[package]]
++name = "password-hash"
++version = "0.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "346f04948ba92c43e8469c1ee6736c7563d71012b17d40745260fe106aac2166"
++dependencies = [
++ "base64ct",
++ "rand_core 0.6.4",
++ "subtle",
++]
++
+ [[package]]
+ name = "percent-encoding"
+ version = "2.3.2"
+@@ -2214,6 +2335,18 @@ dependencies = [
+  "miniz_oxide",
+ ]
+ 
++[[package]]
++name = "polyval"
++version = "0.6.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25"
++dependencies = [
++ "cfg-if",
++ "cpufeatures",
++ "opaque-debug",
++ "universal-hash",
++]
++
+ [[package]]
+ name = "potential_utf"
+ version = "0.1.6"
+@@ -2956,6 +3089,12 @@ version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+ 
++[[package]]
++name = "subtle"
++version = "2.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
++
+ [[package]]
+ name = "swift-rs"
+ version = "1.0.7"
+@@ -3729,6 +3868,16 @@ version = "1.13.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
+ 
++[[package]]
++name = "universal-hash"
++version = "0.5.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
++dependencies = [
++ "crypto-common",
++ "subtle",
++]
++
+ [[package]]
+ name = "url"
+ version = "2.5.8"
+diff --git a/desktop/src-tauri/Cargo.toml b/desktop/src-tauri/Cargo.toml
+index 819cd82..d76d40b 100644
+--- a/desktop/src-tauri/Cargo.toml
++++ b/desktop/src-tauri/Cargo.toml
+@@ -14,6 +14,11 @@ name = "cookies"
+ path = "tests/cookies.rs"
+ required-features = ["test-fixtures"]
+ 
++[[test]]
++name = "config_transfer"
++path = "tests/config_transfer.rs"
++required-features = ["test-fixtures"]
++
+ [[test]]
+ name = "fix_t01_fixture_build"
+ path = "tests/fix_t01_fixture_build.rs"
+@@ -170,6 +175,8 @@ rusqlite = { version = "0.32", features = ["bundled"] }
+ # ts-rs exports TypeScript declarations for the UI command contract. The
+ # optional ts feature enables derives for explicit contract tests/codegen only.
+ ts-rs = { version = "12", features = ["serde-json-impl"], optional = true }
++argon2 = "0.5"
++aes-gcm = "0.10"
+ 
+ [target.'cfg(windows)'.dependencies]
+ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_Security", "Win32_Security_Credentials", "Win32_UI_Shell", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging"] }
+diff --git a/desktop/src-tauri/build.rs b/desktop/src-tauri/build.rs
+index 0d96e50..bcce4cb 100644
+--- a/desktop/src-tauri/build.rs
++++ b/desktop/src-tauri/build.rs
+@@ -42,6 +42,8 @@ const APP_COMMANDS: &[&str] = &[
+     "cookie_status",
+     "cookie_import",
+     "cookie_delete",
++    "config_export",
++    "config_import",
+     "detect_cli",
+     "app_info",
+     "start_test_search",
+diff --git a/desktop/src-tauri/capabilities/management.json b/desktop/src-tauri/capabilities/management.json
+index 946cbcb..54b6948 100644
+--- a/desktop/src-tauri/capabilities/management.json
++++ b/desktop/src-tauri/capabilities/management.json
+@@ -9,6 +9,8 @@
+     "allow-cookie-status",
+     "allow-cookie-import",
+     "allow-cookie-delete",
++    "allow-config-export",
++    "allow-config-import",
+     "allow-detect-cli",
+     "allow-app-info",
+     "allow-start-test-search",
+diff --git a/desktop/src-tauri/src/config_transfer.rs b/desktop/src-tauri/src/config_transfer.rs
+new file mode 100644
+index 0000000..fab8eee
+--- /dev/null
++++ b/desktop/src-tauri/src/config_transfer.rs
+@@ -0,0 +1,425 @@
++//! Export every local configuration into one passphrase-encrypted file, and import such a file on
++//! another computer.
++//!
++//! The bundle holds `keys.json` (search keys and accounts), `oauth.json` (login tokens and
++//! balance-only credentials), `twitter-session.json` and the settings record of `config.sqlite`.
++//! The machine-specific `twitter_cookies_path` setting is neither exported nor imported.
++//!
++//! Encryption: Argon2id derives a 256-bit key from the passphrase and a random salt; AES-256-GCM
++//! encrypts the bundle, so a wrong passphrase or a modified file fails before anything is written.
++//!
++//! Import merges per provider: every top-level entry of the imported keys/oauth files replaces the
++//! local entry of the same name, `accounts` is replaced per provider, settings per field, and the
++//! Twitter session as a whole. Everything else on this machine is kept. Each file that changes is
++//! first copied to `<file>.bak` (settings to `settings.json.bak`). Core filters account references
++//! to keys that no longer exist, so merged accounts never point at missing keys.
++use crate::RuntimeEnvironment;
++use aes_gcm::{
++    aead::{rand_core::RngCore, Aead, AeadCore, KeyInit, OsRng, Payload},
++    Aes256Gcm, Key, Nonce,
++};
++use rusqlite::OptionalExtension;
++use serde::Serialize;
++use serde_json::{json, Map, Value};
++use std::path::{Path, PathBuf};
++
++const FORMAT: &str = "multi-search-config";
++const VERSION: u64 = 1;
++const AAD: &[u8] = b"multi-search-config/1";
++const SALT_LEN: usize = 16;
++/// Upper bounds for KDF parameters read from a file, so a crafted file cannot exhaust memory.
++const MAX_M_COST: u32 = 1 << 20;
++const MAX_T_COST: u32 = 16;
++const MAX_P_COST: u32 = 8;
++const MAX_FILE_BYTES: usize = 8 << 20;
++pub(crate) const MIN_PASSPHRASE_CHARS: usize = 8;
++const SESSION_FILE: &str = "twitter-session.json";
++const OAUTH_FILE: &str = "oauth.json";
++/// Machine-specific setting that must not travel between computers.
++const LOCAL_ONLY_SETTINGS: &[&str] = &["twitter_cookies_path"];
++
++#[derive(Debug, Serialize)]
++#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
++#[cfg_attr(feature = "ts", ts(export_to = "types.d.ts"))]
++pub struct ConfigTransfer {
++    /// The written export file; `None` for an import.
++    pub path: Option<String>,
++    /// A Chinese summary of what was exported or imported (never any secret).
++    pub message: String,
++}
++
++struct Paths {
++    keys: PathBuf,
++    oauth: PathBuf,
++    session: PathBuf,
++    db: PathBuf,
++}
++
++fn paths(environment: &RuntimeEnvironment) -> Result<Paths, String> {
++    let keys = crate::keys_file::prepare(&environment.variables)?;
++    let db = crate::config_db::path(&environment.variables).ok_or("无法定位配置数据库")?;
++    Ok(Paths { oauth: keys.with_file_name(OAUTH_FILE), session: keys.with_file_name(SESSION_FILE), keys, db })
++}
++
++/// A JSON object file, or `None` when it does not exist. Anything else is an error.
++fn read_object(path: &Path, label: &str) -> Result<Option<Map<String, Value>>, String> {
++    match std::fs::read_to_string(path) {
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
++        Err(_) => Err(format!("无法读取 {label}")),
++        Ok(text) => match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
++            Ok(Value::Object(map)) => Ok(Some(map)),
++            _ => Err(format!("{label} 不是有效的 JSON 对象，请先修复")),
++        },
++    }
++}
++
++fn read_settings(db: &Path) -> Result<Option<Map<String, Value>>, String> {
++    if !db.exists() {
++        return Ok(None);
++    }
++    let connection = crate::config_db::open(db)?;
++    let text: Option<String> = connection
++        .query_row("SELECT data FROM settings WHERE id=1", [], |r| r.get(0))
++        .optional()
++        .map_err(|_| "无法读取设置")?;
++    match text {
++        None => Ok(None),
++        Some(text) => match serde_json::from_str(&text) {
++            Ok(Value::Object(map)) => Ok(Some(map)),
++            _ => Err("设置记录无法读取".into()),
++        },
++    }
++}
++
++fn hex(bytes: &[u8]) -> String {
++    bytes.iter().map(|b| format!("{b:02x}")).collect()
++}
++
++fn unhex(text: &str) -> Option<Vec<u8>> {
++    if text.len() % 2 != 0 {
++        return None;
++    }
++    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
++}
++
++fn derive(passphrase: &str, salt: &[u8], m: u32, t: u32, p: u32) -> Result<Key<Aes256Gcm>, String> {
++    let params = argon2::Params::new(m, t, p, Some(32)).map_err(|_| "导出文件的密钥参数无效")?;
++    let mut key = Key::<Aes256Gcm>::default();
++    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
++        .hash_password_into(passphrase.as_bytes(), salt, &mut key)
++        .map_err(|_| "无法从口令派生密钥")?;
++    Ok(key)
++}
++
++/// Encrypt `plain` with a fresh salt and nonce into the on-disk envelope.
++pub fn seal(plain: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
++    let params = argon2::Params::default();
++    let (m, t, p) = (params.m_cost(), params.t_cost(), params.p_cost());
++    let mut salt = [0u8; SALT_LEN];
++    OsRng.fill_bytes(&mut salt);
++    let key = derive(passphrase, &salt, m, t, p)?;
++    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
++    let ciphertext = Aes256Gcm::new(&key)
++        .encrypt(&nonce, Payload { msg: plain, aad: AAD })
++        .map_err(|_| "加密失败")?;
++    let envelope = json!({
++        "format": FORMAT,
++        "version": VERSION,
++        "kdf": { "name": "argon2id", "m_cost": m, "t_cost": t, "p_cost": p, "salt": hex(&salt) },
++        "cipher": "aes-256-gcm",
++        "nonce": hex(&nonce),
++        "ciphertext": hex(&ciphertext),
++    });
++    let mut body = serde_json::to_vec_pretty(&envelope).map_err(|_| "无法序列化导出文件")?;
++    body.push(b'\n');
++    Ok(body)
++}
++
++/// Decrypt an envelope written by [`seal`]. A wrong passphrase and a modified file are one error.
++pub fn open(envelope: &str, passphrase: &str) -> Result<Vec<u8>, String> {
++    const INVALID: &str = "不是有效的 Multi Search 配置导出文件";
++    let value: Value = serde_json::from_str(envelope.trim_start_matches('\u{feff}')).map_err(|_| INVALID)?;
++    if value.get("format").and_then(Value::as_str) != Some(FORMAT) {
++        return Err(INVALID.into());
++    }
++    if value.get("version").and_then(Value::as_u64) != Some(VERSION) {
++        return Err("导出文件版本不受支持，请更新应用后重试".into());
++    }
++    let kdf = value.get("kdf").ok_or(INVALID)?;
++    let number = |name: &str, max: u32| {
++        kdf.get(name).and_then(Value::as_u64).filter(|n| (1..=u64::from(max)).contains(n)).map(|n| n as u32).ok_or(INVALID)
++    };
++    if kdf.get("name").and_then(Value::as_str) != Some("argon2id") || value.get("cipher").and_then(Value::as_str) != Some("aes-256-gcm") {
++        return Err(INVALID.into());
++    }
++    let hex_field = |v: Option<&Value>| v.and_then(Value::as_str).and_then(unhex).ok_or(INVALID);
++    let salt = hex_field(kdf.get("salt"))?;
++    let nonce = hex_field(value.get("nonce"))?;
++    let ciphertext = hex_field(value.get("ciphertext"))?;
++    if salt.len() < 8 || nonce.len() != 12 {
++        return Err(INVALID.into());
++    }
++    let key = derive(passphrase, &salt, number("m_cost", MAX_M_COST)?, number("t_cost", MAX_T_COST)?, number("p_cost", MAX_P_COST)?)?;
++    Aes256Gcm::new(&key)
++        .decrypt(Nonce::from_slice(&nonce), Payload { msg: &ciphertext, aad: AAD })
++        .map_err(|_| "口令错误，或导出文件已损坏".into())
++}
++
++fn check_passphrase(passphrase: &str) -> Result<(), String> {
++    if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
++        return Err(format!("口令至少需要 {MIN_PASSPHRASE_CHARS} 个字符"));
++    }
++    Ok(())
++}
++
++/// Where exports go: `~/Downloads` when it exists, otherwise `~/.multi-search`.
++fn export_dir(environment: &RuntimeEnvironment, keys: &Path) -> PathBuf {
++    let downloads = crate::config_db::home_directory(&environment.variables).map(|home| home.join("Downloads"));
++    match downloads {
++        Some(dir) if dir.is_dir() => dir,
++        _ => keys.parent().map(Path::to_path_buf).unwrap_or_default(),
++    }
++}
++
++/// `YYYYMMDD-HHMMSS` in UTC, without a date dependency (Howard Hinnant's civil-from-days).
++fn timestamp() -> String {
++    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
++    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
++    let z = days + 719_468;
++    let era = z.div_euclid(146_097);
++    let doe = z - era * 146_097;
++    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
++    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
++    let mp = (5 * doy + 2) / 153;
++    let day = doy - (153 * mp + 2) / 5 + 1;
++    let month = if mp < 10 { mp + 3 } else { mp - 9 };
++    let year = yoe + era * 400 + i64::from(month <= 2);
++    format!("{year:04}{month:02}{day:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
++}
++
++/// Collect every configuration section and write the encrypted export file.
++pub fn export(environment: &RuntimeEnvironment, passphrase: &str) -> Result<ConfigTransfer, String> {
++    check_passphrase(passphrase)?;
++    let paths = paths(environment)?;
++    let mut bundle = Map::new();
++    bundle.insert("format".into(), FORMAT.into());
++    bundle.insert("version".into(), VERSION.into());
++    let mut included = Vec::new();
++    if let Some(keys) = read_object(&paths.keys, crate::keys_file::DISPLAY_PATH)? {
++        bundle.insert("keys".into(), Value::Object(keys));
++        included.push("Key 与账号");
++    }
++    if let Some(oauth) = read_object(&paths.oauth, "~/.multi-search/oauth.json")? {
++        bundle.insert("oauth".into(), Value::Object(oauth));
++        included.push("登录令牌");
++    }
++    if let Some(mut settings) = read_settings(&paths.db)? {
++        for name in LOCAL_ONLY_SETTINGS {
++            settings.remove(*name);
++        }
++        bundle.insert("settings".into(), Value::Object(settings));
++        included.push("设置");
++    }
++    if let Some(session) = read_object(&paths.session, "~/.multi-search/twitter-session.json")? {
++        bundle.insert("twitter_session".into(), Value::Object(session));
++        included.push("Twitter 会话");
++    }
++    if included.is_empty() {
++        return Err("本机还没有任何可导出的配置".into());
++    }
++    let plain = serde_json::to_vec(&Value::Object(bundle)).map_err(|_| "无法序列化配置")?;
++    let body = seal(&plain, passphrase)?;
++    let dir = export_dir(environment, &paths.keys);
++    std::fs::create_dir_all(&dir).map_err(|_| "无法创建导出目录")?;
++    let stem = format!("multi-search-config-{}", timestamp());
++    for attempt in 0..100 {
++        let name = if attempt == 0 { format!("{stem}.json") } else { format!("{stem}-{attempt}.json") };
++        let target = dir.join(name);
++        if crate::secure_temp::create_private_file_if_absent(&target, &body).map_err(|_| "无法写入导出文件")? {
++            return Ok(ConfigTransfer {
++                path: Some(target.to_string_lossy().into_owned()),
++                message: format!("已导出：{}", included.join("、")),
++            });
++        }
++    }
++    Err("无法写入导出文件".into())
++}
++
++fn section<'a>(bundle: &'a Map<String, Value>, name: &str) -> Result<Option<&'a Map<String, Value>>, String> {
++    match bundle.get(name) {
++        None => Ok(None),
++        Some(Value::Object(map)) => Ok(Some(map)),
++        Some(_) => Err("导出文件内容无效".into()),
++    }
++}
++
++/// Copy `path` to `<path>.bak` (owner-only) before it is replaced. Missing files need no backup.
++fn backup(path: &Path, backups: &mut Vec<String>) -> Result<(), String> {
++    match std::fs::read(path) {
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
++        Err(_) => Err("无法备份原配置，未导入任何内容".into()),
++        Ok(bytes) => {
++            let mut name = path.file_name().unwrap_or_default().to_os_string();
++            name.push(".bak");
++            let target = path.with_file_name(name);
++            crate::secure_temp::replace_private_file(&target, &bytes).map_err(|_| "无法备份原配置")?;
++            backups.push(target.to_string_lossy().into_owned());
++            Ok(())
++        }
++    }
++}
++
++fn write_object(path: &Path, map: &Map<String, Value>) -> Result<(), String> {
++    if let Some(parent) = path.parent() {
++        std::fs::create_dir_all(parent).map_err(|_| "无法创建 ~/.multi-search 目录")?;
++    }
++    let mut body = serde_json::to_vec_pretty(map).map_err(|_| "无法序列化配置")?;
++    body.push(b'\n');
++    crate::secure_temp::replace_private_file(path, &body).map_err(|_| "无法写入配置文件".into())
++}
++
++/// Merge `incoming` into `local` per top-level entry; `accounts` is merged per provider.
++fn merge_keys(local: &mut Map<String, Value>, incoming: &Map<String, Value>) -> Result<(), String> {
++    for (name, value) in incoming {
++        if name != "accounts" {
++            local.insert(name.clone(), value.clone());
++            continue;
++        }
++        let Value::Object(providers) = value else { return Err("导出文件中的账号数据无效".into()) };
++        let slot = local.entry("accounts").or_insert_with(|| Value::Object(Map::new()));
++        let Value::Object(existing) = slot else { return Err("本机密钥文件中的账号数据无效，请先修复".into()) };
++        for (provider, accounts) in providers {
++            if !accounts.is_array() {
++                return Err("导出文件中的账号数据无效".into());
++            }
++            existing.insert(provider.clone(), accounts.clone());
++        }
++    }
++    Ok(())
++}
++
++/// Decrypt `envelope` and merge it into this machine's configuration.
++pub fn import(environment: &RuntimeEnvironment, envelope: &str, passphrase: &str) -> Result<ConfigTransfer, String> {
++    if envelope.len() > MAX_FILE_BYTES {
++        return Err("导出文件过大".into());
++    }
++    let plain = open(envelope, passphrase)?;
++    let Ok(Value::Object(bundle)) = serde_json::from_slice::<Value>(&plain) else {
++        return Err("导出文件内容无效".into());
++    };
++    if bundle.get("format").and_then(Value::as_str) != Some(FORMAT) || bundle.get("version").and_then(Value::as_u64) != Some(VERSION) {
++        return Err("导出文件内容无效".into());
++    }
++    let keys = section(&bundle, "keys")?;
++    let oauth = section(&bundle, "oauth")?;
++    let settings = section(&bundle, "settings")?;
++    let session = section(&bundle, "twitter_session")?;
++    let paths = paths(environment)?;
++
++    // Read and merge everything first, so a bad local file stops the import before any write.
++    let mut plan: Vec<(&Path, Map<String, Value>)> = Vec::new();
++    let mut imported = Vec::new();
++    if let Some(incoming) = keys {
++        let mut local = crate::keys_file::read(&paths.keys)?;
++        merge_keys(&mut local, incoming)?;
++        plan.push((&paths.keys, local));
++        imported.push("Key 与账号");
++    }
++    if let Some(incoming) = oauth {
++        let mut local = read_object(&paths.oauth, "~/.multi-search/oauth.json")?.unwrap_or_default();
++        local.extend(incoming.iter().map(|(k, v)| (k.clone(), v.clone())));
++        plan.push((&paths.oauth, local));
++        imported.push("登录令牌");
++    }
++    if let Some(incoming) = session {
++        read_object(&paths.session, "~/.multi-search/twitter-session.json")?;
++        plan.push((&paths.session, incoming.clone()));
++        imported.push("Twitter 会话");
++    }
++    if imported.is_empty() && settings.is_none() {
++        return Err("导出文件里没有可导入的配置".into());
++    }
++
++    let mut backups = Vec::new();
++    for (path, _) in &plan {
++        backup(path, &mut backups)?;
++    }
++    if settings.is_some() {
++        if let Some(current) = read_settings(&paths.db)? {
++            let target = paths.keys.with_file_name("settings.json.bak");
++            let body = serde_json::to_vec_pretty(&current).map_err(|_| "无法备份原设置")?;
++            crate::secure_temp::replace_private_file(&target, &body).map_err(|_| "无法备份原设置，未导入任何内容")?;
++            backups.push(target.to_string_lossy().into_owned());
++        }
++    }
++    for (path, map) in &plan {
++        write_object(path, map)?;
++    }
++    if let Some(incoming) = settings {
++        let mut connection = crate::config_db::open(&paths.db)?;
++        let tx = connection
++            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
++            .map_err(|_| "配置数据库事务失败")?;
++        let text: Option<String> = tx
++            .query_row("SELECT data FROM settings WHERE id=1", [], |r| r.get(0))
++            .optional()
++            .map_err(|_| "无法读取设置")?;
++        let mut local = match text {
++            None => Map::new(),
++            Some(text) => match serde_json::from_str(&text) {
++                Ok(Value::Object(map)) => map,
++                _ => return Err("设置记录无法读取".into()),
++            },
++        };
++        for (name, value) in incoming {
++            if !LOCAL_ONLY_SETTINGS.contains(&name.as_str()) {
++                local.insert(name.clone(), value.clone());
++            }
++        }
++        tx.execute(
++            "INSERT INTO settings(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
++            [Value::Object(local).to_string()],
++        )
++        .map_err(|_| "保存设置失败")?;
++        tx.commit().map_err(|_| "保存设置失败")?;
++        imported.push("设置");
++    }
++    let mut message = format!("已导入：{}。", imported.join("、"));
++    if !backups.is_empty() {
++        message.push_str(&format!("原配置已备份到：{}", backups.join("、")));
++    }
++    Ok(ConfigTransfer { path: None, message })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn seal_round_trips_and_rejects_wrong_passphrase_or_tampering() {
++        let body = seal(b"{\"a\":1}", "correct horse").unwrap();
++        let text = String::from_utf8(body).unwrap();
++        assert_eq!(open(&text, "correct horse").unwrap(), b"{\"a\":1}");
++        assert!(open(&text, "wrong passphrase").unwrap_err().contains("口令错误"));
++        let mut value: Value = serde_json::from_str(&text).unwrap();
++        let ciphertext = value["ciphertext"].as_str().unwrap().to_string();
++        let flipped = if ciphertext.starts_with('0') { "1" } else { "0" };
++        value["ciphertext"] = Value::String(format!("{flipped}{}", &ciphertext[1..]));
++        assert!(open(&value.to_string(), "correct horse").unwrap_err().contains("口令错误"));
++    }
++
++    #[test]
++    fn open_rejects_oversized_kdf_parameters() {
++        let text = String::from_utf8(seal(b"{}", "correct horse").unwrap()).unwrap();
++        let mut value: Value = serde_json::from_str(&text).unwrap();
++        value["kdf"]["m_cost"] = Value::from(u64::from(MAX_M_COST) + 1);
++        assert!(open(&value.to_string(), "correct horse").unwrap_err().contains("不是有效"));
++    }
++
++    #[test]
++    fn timestamp_is_compact_utc() {
++        let stamp = timestamp();
++        assert_eq!(stamp.len(), 15);
++        assert_eq!(&stamp[8..9], "-");
++    }
++}
+diff --git a/desktop/src-tauri/src/errors.rs b/desktop/src-tauri/src/errors.rs
+index 053e64a..fec34b8 100644
+--- a/desktop/src-tauri/src/errors.rs
++++ b/desktop/src-tauri/src/errors.rs
+@@ -64,6 +64,8 @@ pub fn backend(code: &str) -> CommandError {
+         "cookie_status_failed" => "Cookie 状态读取失败",
+         "cookie_import_failed" => "Cookie 导入工作器失败",
+         "cookie_delete_failed" => "Cookie 删除工作器失败",
++        "config_export_failed" => "配置导出工作器失败",
++        "config_import_failed" => "配置导入工作器失败",
+         "credential_read_failed" => "凭据读取工作器失败",
+         "credential_append_failed" => "凭据追加工作器失败",
+         "credential_remove_failed" => "凭据移除工作器失败",
+@@ -135,7 +137,7 @@ mod tests {
+             "settings_view_failed",
+             "settings_save_failed", "skill_status_failed", "skill_update_failed",
+             "skill_remove_plan_failed", "skill_remove_failed", "cookie_status_failed",
+-            "cookie_import_failed", "cookie_delete_failed", "credential_read_failed",
++            "cookie_import_failed", "cookie_delete_failed", "config_export_failed", "config_import_failed", "credential_read_failed",
+             "credential_append_failed", "credential_remove_failed", "credential_application_failed",
+             "balance_view_failed", "usage_view_failed",
+             "accounts_view_failed", "accounts_add_failed", "accounts_rename_failed",
+diff --git a/desktop/src-tauri/src/lib.rs b/desktop/src-tauri/src/lib.rs
+index 2027f76..e0bd16a 100644
+--- a/desktop/src-tauri/src/lib.rs
++++ b/desktop/src-tauri/src/lib.rs
+@@ -2,6 +2,7 @@
+ pub mod accounts;
+ pub mod balance;
+ pub(crate) mod config_db;
++pub mod config_transfer;
+ pub mod cookie;
+ pub mod credential;
+ pub mod credential_commands;
+@@ -53,6 +54,7 @@ pub use skill_manage::{
+ pub mod contract {
+     pub use crate::accounts::{AccountMutation, AccountsView, ProviderAccount};
+     pub use crate::balance::{BalanceAuthMethod, BalanceProvider, BalanceReport, BalanceView};
++    pub use crate::config_transfer::ConfigTransfer;
+     pub use crate::cookie::CookieStatus;
+     pub use crate::credential::CredentialStatus;
+     pub use crate::credential_commands::{
+diff --git a/desktop/src-tauri/src/window.rs b/desktop/src-tauri/src/window.rs
+index 594519b..ae6c0ad 100644
+--- a/desktop/src-tauri/src/window.rs
++++ b/desktop/src-tauri/src/window.rs
+@@ -73,6 +73,37 @@ async fn cookie_delete(
+     .await
+ }
+ 
++#[tauri::command]
++async fn config_export(
++    manager: tauri::State<'_, Arc<DesktopManager>>,
++    passphrase: String,
++) -> Result<crate::config_transfer::ConfigTransfer, String> {
++    let manager = manager.inner().clone();
++    offload(move || crate::config_transfer::export(&manager.environment, &passphrase), "config_export_failed").await
++}
++/// The frontend sends the chosen file's text, never a path; nothing is written without confirmation.
++#[tauri::command]
++async fn config_import(
++    manager: tauri::State<'_, Arc<DesktopManager>>,
++    content: String,
++    passphrase: String,
++    confirmed: bool,
++) -> Result<crate::config_transfer::ConfigTransfer, String> {
++    let manager = manager.inner().clone();
++    offload(
++        move || {
++            if !confirmed {
++                return Err("请先确认导入".into());
++            }
++            let result = crate::config_transfer::import(&manager.environment, &content, &passphrase);
++            manager.invalidate_key_sources();
++            result
++        },
++        "config_import_failed",
++    )
++    .await
++}
++
+ #[tauri::command]
+ async fn detect_cli(manager: tauri::State<'_, Arc<DesktopManager>>) -> Result<CliStatus, String> {
+     let manager = manager.inner().clone();
+@@ -776,6 +807,8 @@ pub fn run() {
+             cookie_status,
+             cookie_import,
+             cookie_delete,
++            config_export,
++            config_import,
+             detect_cli,
+             app_info,
+             start_test_search,
+diff --git a/desktop/src-tauri/tests/config_transfer.rs b/desktop/src-tauri/tests/config_transfer.rs
+new file mode 100644
+index 0000000..6bc3a45
+--- /dev/null
++++ b/desktop/src-tauri/tests/config_transfer.rs
+@@ -0,0 +1,149 @@
++//! Configuration export/import between two disposable HOME directories ("computers").
++use multi_search_desktop::{config_transfer, settings_fixture, RuntimeEnvironment};
++use serde_json::{json, Value};
++use std::{collections::BTreeMap, path::PathBuf};
++
++struct Home(PathBuf);
++impl Home {
++    fn new(tag: &str) -> Self {
++        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++        let path = std::env::temp_dir().join(format!(
++            "ms-transfer-{tag}-{}-{}",
++            std::process::id(),
++            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
++        ));
++        let _ = std::fs::remove_dir_all(&path);
++        std::fs::create_dir_all(path.join(".multi-search")).unwrap();
++        Self(path)
++    }
++    fn env(&self) -> RuntimeEnvironment {
++        RuntimeEnvironment {
++            app_path: vec![],
++            user_path: vec![],
++            cwd: self.0.clone(),
++            variables: BTreeMap::from([("HOME".into(), self.0.to_string_lossy().into_owned())]),
++        }
++    }
++    fn file(&self, name: &str) -> PathBuf {
++        self.0.join(".multi-search").join(name)
++    }
++    fn write(&self, name: &str, value: Value) {
++        std::fs::write(self.file(name), value.to_string()).unwrap();
++    }
++    fn json(&self, name: &str) -> Value {
++        serde_json::from_str(&std::fs::read_to_string(self.file(name)).unwrap()).unwrap()
++    }
++    fn set_settings(&self, value: Value) {
++        settings_fixture::save(&self.env(), &settings_fixture::SettingsInput {
++            route: "default".into(), timeout: None, disabled_sources: vec![], routes: None,
++            twitter_cookies_path: None, scrape_backends: None, ranking: None, max_results_per_site: None,
++        })
++        .unwrap();
++        let c = rusqlite::Connection::open(self.file("config.sqlite")).unwrap();
++        c.execute("UPDATE settings SET data=?1 WHERE id=1", [value.to_string()]).unwrap();
++    }
++    fn settings(&self) -> Value {
++        let c = rusqlite::Connection::open(self.file("config.sqlite")).unwrap();
++        let raw: String = c.query_row("SELECT data FROM settings WHERE id=1", [], |r| r.get(0)).unwrap();
++        serde_json::from_str(&raw).unwrap()
++    }
++}
++impl Drop for Home {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.0);
++    }
++}
++
++const PASS: &str = "synthetic passphrase";
++
++fn seeded_source() -> Home {
++    let a = Home::new("a");
++    std::fs::create_dir_all(a.0.join("Downloads")).unwrap();
++    a.write("keys.json", json!({
++        "tavily": ["tvly-synthetic-1", "tvly-synthetic-2"],
++        "brave": "brave-synthetic",
++        "accounts": { "tavily": [{ "id": "acc_a1", "name": "A", "source": "manual", "keys": [], "balance_credentials": {} }] }
++    }));
++    a.write("oauth.json", json!({ "parallel_account": { "access_token": "synthetic-token" } }));
++    a.write("twitter-session.json", json!({ "screen_name": "synthetic" }));
++    a.set_settings(json!({ "type": "default", "debug_log": true, "twitter_cookies_path": "/a/only/cookies.json" }));
++    a
++}
++
++#[test]
++fn export_writes_an_encrypted_file_into_downloads() {
++    let a = seeded_source();
++    let out = config_transfer::export(&a.env(), PASS).unwrap();
++    let path = PathBuf::from(out.path.unwrap());
++    assert_eq!(path.parent().unwrap(), a.0.join("Downloads"));
++    let body = std::fs::read_to_string(&path).unwrap();
++    assert!(!body.contains("tvly-synthetic") && !body.contains("synthetic-token"));
++    assert!(out.message.contains("Key 与账号") && out.message.contains("设置"));
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::PermissionsExt;
++        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
++    }
++    assert!(config_transfer::export(&a.env(), "short").unwrap_err().contains("至少"));
++}
++
++#[test]
++fn import_merges_per_provider_and_backs_up_changed_files() {
++    let a = seeded_source();
++    let exported = std::fs::read_to_string(config_transfer::export(&a.env(), PASS).unwrap().path.unwrap()).unwrap();
++
++    let b = Home::new("b");
++    b.write("keys.json", json!({
++        "tavily": ["tvly-local"],
++        "exa": ["exa-local"],
++        "accounts": {
++            "tavily": [{ "id": "acc_b1", "name": "B", "source": "manual", "keys": [], "balance_credentials": {} }],
++            "exa": [{ "id": "acc_b2", "name": "E", "source": "manual", "keys": [], "balance_credentials": {} }]
++        }
++    }));
++    b.write("oauth.json", json!({ "exa_admin": { "cookie_header": "local" } }));
++    b.set_settings(json!({ "type": "default", "debug_log": false, "scrape_backend_timeout": 7, "twitter_cookies_path": "/b/cookies.json" }));
++
++    let out = config_transfer::import(&b.env(), &exported, PASS).unwrap();
++    assert!(out.path.is_none());
++    assert!(out.message.contains(".bak"));
++
++    let keys = b.json("keys.json");
++    assert_eq!(keys["tavily"], json!(["tvly-synthetic-1", "tvly-synthetic-2"]));
++    assert_eq!(keys["brave"], json!("brave-synthetic"));
++    assert_eq!(keys["exa"], json!(["exa-local"]), "providers absent from the file are kept");
++    assert_eq!(keys["accounts"]["tavily"][0]["id"], json!("acc_a1"));
++    assert_eq!(keys["accounts"]["exa"][0]["id"], json!("acc_b2"));
++
++    let oauth = b.json("oauth.json");
++    assert_eq!(oauth["exa_admin"]["cookie_header"], json!("local"));
++    assert_eq!(oauth["parallel_account"]["access_token"], json!("synthetic-token"));
++    assert_eq!(b.json("twitter-session.json")["screen_name"], json!("synthetic"));
++
++    let settings = b.settings();
++    assert_eq!(settings["debug_log"], json!(true));
++    assert_eq!(settings["scrape_backend_timeout"], json!(7));
++    assert_eq!(settings["twitter_cookies_path"], json!("/b/cookies.json"), "machine-specific path stays local");
++
++    assert_eq!(b.json("keys.json.bak")["tavily"], json!(["tvly-local"]));
++    assert_eq!(b.json("oauth.json.bak")["exa_admin"]["cookie_header"], json!("local"));
++    assert_eq!(b.json("settings.json.bak")["debug_log"], json!(false));
++}
++
++#[test]
++fn wrong_passphrase_or_corrupt_local_file_changes_nothing() {
++    let a = seeded_source();
++    let exported = std::fs::read_to_string(config_transfer::export(&a.env(), PASS).unwrap().path.unwrap()).unwrap();
++
++    let b = Home::new("b");
++    b.write("keys.json", json!({ "tavily": ["tvly-local"] }));
++    let before = std::fs::read(b.file("keys.json")).unwrap();
++    assert!(config_transfer::import(&b.env(), &exported, "not the passphrase").unwrap_err().contains("口令错误"));
++    assert!(config_transfer::import(&b.env(), "{\"format\":\"other\"}", PASS).unwrap_err().contains("不是有效"));
++
++    std::fs::write(b.file("oauth.json"), "not json").unwrap();
++    assert!(config_transfer::import(&b.env(), &exported, PASS).is_err());
++    assert_eq!(std::fs::read(b.file("keys.json")).unwrap(), before);
++    assert!(!b.file("keys.json.bak").exists());
++    assert!(!b.file("config.sqlite").exists());
++}
+diff --git a/desktop/src-tauri/tests/ui_contract.rs b/desktop/src-tauri/tests/ui_contract.rs
+index 4ffe5c7..b09f4d9 100644
+--- a/desktop/src-tauri/tests/ui_contract.rs
++++ b/desktop/src-tauri/tests/ui_contract.rs
+@@ -102,6 +102,7 @@ macro_rules! for_each_contract_type {
+             contract::SettingsInput,
+             contract::SettingsView,
+             contract::LogViewerInfo,
++            contract::ConfigTransfer,
+         );
+     };
+ }
+diff --git a/desktop/tests/config-transfer.test.js b/desktop/tests/config-transfer.test.js
+new file mode 100644
+index 0000000..b70e957
+--- /dev/null
++++ b/desktop/tests/config-transfer.test.js
+@@ -0,0 +1,96 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { Window } from 'happy-dom';
++import { mountConfigTransfer } from '../ui/config-transfer.js';
++import { managementApi } from '../ui/api.js';
++
++const flush = () => new Promise(resolve => setTimeout(resolve, 0));
++
++async function setup(t, overrides = {}) {
++  const window = new Window();
++  t.after(() => window.close());
++  const holder = window.document.createElement('div');
++  window.document.body.append(holder);
++  const calls = [];
++  const mounted = await mountConfigTransfer(holder, {
++    configExport: async (...args) => { calls.push(['export', ...args]); return { path: '/home/u/Downloads/multi-search-config-x.json', message: '已导出：Key 与账号' }; },
++    configImport: async (...args) => { calls.push(['import', ...args]); return { path: null, message: '已导入：Key 与账号。' }; },
++    ...overrides,
++  });
++  const q = selector => holder.querySelector(selector);
++  const chooseFile = (text, name = 'export.json') => {
++    const file = new window.File([text], name, { type: 'application/json' });
++    Object.defineProperty(q('[data-transfer="import-file"]'), 'files', { value: [file], configurable: true });
++  };
++  return { window, holder, calls, q, chooseFile, mounted };
++}
++
++test('the page has its own numbered heading', async t => {
++  const ctx = await setup(t);
++  assert.match(ctx.q('.eyebrow').textContent, /^09 \/ MIGRATE/);
++  assert.equal(ctx.q('h1').getAttribute('tabindex'), '-1');
++  ctx.mounted.dispose();
++  assert.equal(ctx.q('h1'), null);
++});
++
++test('export checks the passphrase locally before calling the backend', async t => {
++  const ctx = await setup(t);
++  ctx.q('[data-transfer="export-pass"]').value = 'short';
++  ctx.q('[data-action="config-export"]').click();
++  await flush();
++  assert.match(ctx.q('[data-transfer="error"]').textContent, /至少需要 8/);
++  ctx.q('[data-transfer="export-pass"]').value = 'long enough';
++  ctx.q('[data-transfer="export-pass2"]').value = 'different!!';
++  ctx.q('[data-action="config-export"]').click();
++  await flush();
++  assert.match(ctx.q('[data-transfer="error"]').textContent, /不一致/);
++  assert.deepEqual(ctx.calls, []);
++  ctx.q('[data-transfer="export-pass2"]').value = 'long enough';
++  ctx.q('[data-action="config-export"]').click();
++  await flush();
++  assert.deepEqual(ctx.calls, [['export', 'long enough']]);
++  assert.match(ctx.q('[data-transfer="status"]').textContent, /Downloads\/multi-search-config-x\.json/);
++  assert.equal(ctx.q('[data-transfer="export-pass"]').value, '', 'the passphrase is cleared after export');
++});
++
++test('import needs a file, a passphrase and explicit confirmation', async t => {
++  const ctx = await setup(t);
++  ctx.q('[data-action="config-import"]').click();
++  assert.match(ctx.q('[data-transfer="error"]').textContent, /选择导出文件/);
++  ctx.chooseFile('{"format":"multi-search-config"}', '<b>x</b>.json');
++  ctx.q('[data-action="config-import"]').click();
++  assert.match(ctx.q('[data-transfer="error"]').textContent, /口令/);
++  ctx.q('[data-transfer="import-pass"]').value = 'long enough';
++  const trigger = ctx.q('[data-action="config-import"]');
++  trigger.focus();
++  trigger.click();
++  assert.equal(ctx.holder.querySelector('b'), null, 'the file name is text, not markup');
++  assert.equal(ctx.window.document.activeElement, ctx.q('[data-action="cancel-config-import"]'));
++  ctx.q('[data-action="cancel-config-import"]').click();
++  assert.deepEqual(ctx.calls, []);
++  ctx.q('[data-action="config-import"]').click();
++  ctx.q('[data-action="confirm-config-import"]').click();
++  await flush();
++  await flush();
++  assert.deepEqual(ctx.calls, [['import', '{"format":"multi-search-config"}', 'long enough', true]]);
++  assert.match(ctx.q('[data-transfer="status"]').textContent, /已导入/);
++});
++
++test('a failed import shows the backend message', async t => {
++  const ctx = await setup(t, { configImport: async () => { throw JSON.stringify({ code: 'operation_failed', message: '口令错误，或导出文件已损坏' }); } });
++  ctx.chooseFile('{}');
++  ctx.q('[data-transfer="import-pass"]').value = 'wrong one';
++  ctx.q('[data-action="config-import"]').click();
++  ctx.q('[data-action="confirm-config-import"]').click();
++  await flush();
++  await flush();
++  assert.match(ctx.q('[data-transfer="error"]').textContent, /口令错误/);
++});
++
++test('api refuses unconfirmed imports before reaching the backend', async () => {
++  const invoked = [];
++  const api = managementApi(async (...args) => { invoked.push(args); return { path: null, message: '' }; });
++  await assert.rejects(api.configImport('{}', 'pass', false), { code: 'INVALID_ARGUMENT' });
++  await assert.rejects(api.configExport(''), { code: 'INVALID_ARGUMENT' });
++  assert.deepEqual(invoked, []);
++});
+diff --git a/desktop/tests/usage.test.js b/desktop/tests/usage.test.js
+index 7b88a27..6f2434b 100644
+--- a/desktop/tests/usage.test.js
++++ b/desktop/tests/usage.test.js
+@@ -210,7 +210,7 @@ test('T06: unsupported providers keep actual call counts and use a compact quota
+ test('T06: sidebar places 04 服务商 and 05 用量 before renumbered settings', () => {
+   assert.deepEqual(pages.slice(3).map(({ id, label, number }) => [id, label, number]), [
+     ['sources', '服务商', '04'], ['usage', '用量', '05'], ['settings', '搜索设置', '06'],
+-    ['scrape', '抓取设置', '07'], ['cookies', 'Cookie 导入', '08'],
++    ['scrape', '抓取设置', '07'], ['cookies', 'Cookie 导入', '08'], ['transfer', '配置迁移', '09'],
+   ]);
+ });
+ 
+diff --git a/desktop/ui/api.js b/desktop/ui/api.js
+index a25342c..8d40dbe 100644
+--- a/desktop/ui/api.js
++++ b/desktop/ui/api.js
+@@ -53,6 +53,8 @@ const ERROR_MESSAGES = {
+   cookie_status_failed: 'Cookie 状态读取失败，请重试。',
+   cookie_import_failed: 'Cookie 导入失败，原文件与已导入的 Cookie 都没有改动。',
+   cookie_delete_failed: 'Cookie 删除失败，请重试。',
++  config_export_failed: '配置导出失败，没有写入任何文件。',
++  config_import_failed: '配置导入失败，请检查口令和文件后重试。',
+   scrape_settings_save_failed: '抓取设置保存失败，原配置未改变。',
+   rerank_key_save_failed: '重排 API 密钥保存失败，原密钥文件未改变。',
+   debug_log_save_failed: '搜索详情开关保存失败，原设置未改变。',
+@@ -257,6 +259,18 @@ export function managementApi(invoke) {
+       if (confirmed !== true) throw new ApiError(new TypeError('Cookie 删除需要显式确认。'), 'INVALID_ARGUMENT');
+       return call('cookie_delete', { confirmed }, 'CookieStatus');
+     },
++    configExport: async passphrase => {
++      if (typeof passphrase !== 'string' || !passphrase) {
++        throw new ApiError(new TypeError('配置导出需要口令。'), 'INVALID_ARGUMENT');
++      }
++      return call('config_export', { passphrase }, 'ConfigTransfer');
++    },
++    configImport: async (content, passphrase, confirmed) => {
++      if (confirmed !== true || typeof content !== 'string' || !content || typeof passphrase !== 'string' || !passphrase) {
++        throw new ApiError(new TypeError('配置导入需要文件、口令和显式确认。'), 'INVALID_ARGUMENT');
++      }
++      return call('config_import', { content, passphrase, confirmed }, 'ConfigTransfer');
++    },
+     settingsView: () => call('settings_view', undefined, 'SettingsView'),
+     settingsSave: input => call('settings_save', { input }, 'SettingsView'),
+     scrapeSettingsSave: async backends => {
+diff --git a/desktop/ui/config-transfer.js b/desktop/ui/config-transfer.js
+new file mode 100644
+index 0000000..2a6d625
+--- /dev/null
++++ b/desktop/ui/config-transfer.js
+@@ -0,0 +1,111 @@
++// 配置迁移页：把全部 Key、账号、登录令牌、设置和 Twitter 会话导出为一个口令加密的文件，
++// 或在另一台电脑上导入。
++//
++// 导出文件由后台写到「下载」目录；导入时页面只读取所选文件的文本交给后台解密，凭据明文永不经过
++// 这个 UI。导入按服务商合并，写入前需要显式确认，被改动的原文件由后台备份为 .bak。
++
++import { el, confirmInline, pageRoot, disposePage } from './dom.js';
++import { showError } from './api.js';
++
++const MIN_CHARS = 8;
++const MAX_BYTES = 8 * 1024 * 1024;
++
++/**
++ * @param {HTMLElement} parent
++ * @param {any} api
++ * @param {{ number?: string }} [options]
++ */
++export async function mountConfigTransfer(parent, api, { number = '09' } = {}) {
++  const holder = pageRoot(parent);
++  const doc = holder.ownerDocument;
++  holder.innerHTML = `<section class="heading"><p class="eyebrow">${number} / MIGRATE</p><h1 tabindex="-1">配置迁移。</h1>
++      <p>换电脑时，在旧电脑导出、在新电脑导入，不用逐个重新填写 Key。</p></section>
++    <section class="panel config-transfer"><div class="section-title"><div><h2>配置导出与导入</h2></div></div>
++    <p class="note">一次导出全部 Key 与账号、登录令牌、设置和 Twitter 会话，在另一台电脑上导入。文件用口令加密（Argon2id + AES-256-GCM），忘记口令就无法恢复。</p>
++    <div class="config-transfer-grid">
++      <fieldset class="config-transfer-card"><legend>导出</legend>
++        <label>口令（至少 ${MIN_CHARS} 个字符）<input data-transfer="export-pass" type="password" autocomplete="new-password"></label>
++        <label>再次输入口令<input data-transfer="export-pass2" type="password" autocomplete="new-password"></label>
++        <div class="run-controls"><button type="button" class="primary" data-action="config-export">导出到「下载」</button></div>
++      </fieldset>
++      <fieldset class="config-transfer-card"><legend>导入</legend>
++        <label>导出文件<input data-transfer="import-file" type="file" accept=".json,application/json"></label>
++        <label>口令<input data-transfer="import-pass" type="password" autocomplete="current-password"></label>
++        <div class="run-controls"><button type="button" class="primary" data-action="config-import">导入…</button></div>
++      </fieldset>
++    </div>
++    <p class="note" data-transfer="status" role="status" aria-live="polite"></p>
++    <p class="error-message" data-transfer="error" role="alert"></p>
++    <div data-transfer="confirm"></div>
++  </section>`;
++  const q = selector => /** @type {any} */ (holder.querySelector(selector));
++  const status = q('[data-transfer="status"]');
++  const error = q('[data-transfer="error"]');
++  let busy = false;
++  let closeConfirm = () => {};
++
++  function setBusy(value) {
++    busy = value;
++    for (const control of holder.querySelectorAll('input, button')) /** @type {any} */ (control).disabled = value;
++  }
++  function reset() { status.textContent = ''; error.textContent = ''; }
++
++  async function exportConfig() {
++    if (busy) return;
++    closeConfirm();
++    reset();
++    const pass = q('[data-transfer="export-pass"]').value;
++    if ([...pass].length < MIN_CHARS) { error.textContent = `口令至少需要 ${MIN_CHARS} 个字符。`; return; }
++    if (pass !== q('[data-transfer="export-pass2"]').value) { error.textContent = '两次输入的口令不一致。'; return; }
++    setBusy(true);
++    status.textContent = '正在加密导出…';
++    try {
++      const result = await api.configExport(pass);
++      status.textContent = `${result.message}。文件：${result.path}`;
++      q('[data-transfer="export-pass"]').value = '';
++      q('[data-transfer="export-pass2"]').value = '';
++    } catch (err) {
++      status.textContent = '';
++      showError(error, err, '配置导出失败，没有写入任何文件。');
++    } finally { setBusy(false); }
++  }
++
++  function confirmImport() {
++    if (busy) return;
++    closeConfirm();
++    reset();
++    const file = q('[data-transfer="import-file"]').files?.[0];
++    const pass = q('[data-transfer="import-pass"]').value;
++    if (!file) { error.textContent = '请先选择导出文件。'; return; }
++    if (!pass) { error.textContent = '请输入导出时设置的口令。'; return; }
++    if (file.size > MAX_BYTES) { error.textContent = '文件过大，不是有效的配置导出文件。'; return; }
++    const box = q('[data-transfer="confirm"]');
++    const panel = el(doc, 'div', { class: 'inline-confirm', role: 'group' });
++    panel.append(el(doc, 'p', {}, `确认导入 ${file.name}？文件中的服务商会覆盖本机同名服务商的 Key、账号和登录令牌，设置按字段覆盖；其他配置保留，被改动的原文件会备份为 .bak。`));
++    const yes = el(doc, 'button', { type: 'button', class: 'primary', 'data-action': 'confirm-config-import' }, '确认导入');
++    const no = el(doc, 'button', { type: 'button', 'data-action': 'cancel-config-import' }, '取消');
++    panel.append(yes, no);
++    box.append(panel);
++    const restore = confirmInline(panel, () => closeConfirm());
++    closeConfirm = () => { box.replaceChildren(); restore(); closeConfirm = () => {}; };
++    no.addEventListener('click', () => closeConfirm());
++    yes.addEventListener('click', async () => {
++      if (busy) return;
++      setBusy(true);
++      status.textContent = '正在解密并导入…';
++      try {
++        const result = await api.configImport(await file.text(), pass, true);
++        status.textContent = result.message;
++        q('[data-transfer="import-pass"]').value = '';
++        q('[data-transfer="import-file"]').value = '';
++      } catch (err) {
++        status.textContent = '';
++        showError(error, err, '配置导入失败，请检查口令和文件后重试。');
++      } finally { closeConfirm(); setBusy(false); }
++    });
++  }
++
++  q('[data-action="config-export"]').addEventListener('click', () => { void exportConfig(); });
++  q('[data-action="config-import"]').addEventListener('click', confirmImport);
++  return { dispose() { closeConfirm(); disposePage(holder); holder.replaceChildren(); } };
++}
+diff --git a/desktop/ui/contract-map.d.ts b/desktop/ui/contract-map.d.ts
+index dcb19a8..1e263d4 100644
+--- a/desktop/ui/contract-map.d.ts
++++ b/desktop/ui/contract-map.d.ts
+@@ -36,6 +36,8 @@ export interface CommandContracts {
+   oauth_login_cancel: { args: { id: number }; result: T.OAuthLoginStatus };
+   dashboard_login: { args: { provider: string }; result: boolean };
+   dashboard_login_cancel: { args: { provider: string }; result: null };
++  config_export: { args: { passphrase: string }; result: T.ConfigTransfer };
++  config_import: { args: { content: string; passphrase: string; confirmed: boolean }; result: T.ConfigTransfer };
+ }
+ 
+ export interface ContractMap {
+@@ -93,4 +95,5 @@ export interface ContractMap {
+   SettingsInput: T.SettingsInput;
+   SettingsView: T.SettingsView;
+   LogViewerInfo: T.LogViewerInfo;
++  ConfigTransfer: T.ConfigTransfer;
+ }
+diff --git a/desktop/ui/pages.js b/desktop/ui/pages.js
+index 89e5027..cd69868 100644
+--- a/desktop/ui/pages.js
++++ b/desktop/ui/pages.js
+@@ -6,6 +6,7 @@ import { mountSettings } from './settings.js';
+ import { mountScrape } from './scrape.js';
+ import { mountCookies } from './cookies.js';
+ import { mountUsage } from './usage.js';
++import { mountConfigTransfer } from './config-transfer.js';
+ 
+ // Every entry is `{ id, label, number, mount }`; `tests/test_docs_sync.py` reads this table to keep
+ // the README in sync, so keep the regex-friendly literal shape (`id:` then `label:` then `number:`).
+@@ -19,4 +20,5 @@ export const pages = [
+   { id: 'settings', label: '搜索设置', number: '06', mount: mountSettings },
+   { id: 'scrape', label: '抓取设置', number: '07', mount: mountScrape },
+   { id: 'cookies', label: 'Cookie 导入', number: '08', mount: mountCookies },
++  { id: 'transfer', label: '配置迁移', number: '09', mount: mountConfigTransfer },
+ ];
+diff --git a/desktop/ui/payloads.js b/desktop/ui/payloads.js
+index 300278c..c278e6c 100644
+--- a/desktop/ui/payloads.js
++++ b/desktop/ui/payloads.js
+@@ -159,6 +159,7 @@ export const schemas = {
+     rerank_key: 'RerankKeyStatus', debug_log: 'b', status: 's', message: 's',
+   }),
+   LogViewerInfo: schema({ url: 's', reused: 'b' }),
++  ConfigTransfer: schema({ path: 'sn', message: 's' }),
+ };
+ 
+ // Map<T> helpers for `BTreeMap<String, _>` payloads.
+diff --git a/desktop/ui/styles.css b/desktop/ui/styles.css
+index b87226e..bb77df6 100644
+--- a/desktop/ui/styles.css
++++ b/desktop/ui/styles.css
+@@ -1779,6 +1779,27 @@
+   .settings-other label {
+     max-width: 560px;
+   }
++  /* 配置导出与导入：两张并排卡片，窄窗口时上下排列。 */
++  .config-transfer-grid {
++    display: grid;
++    grid-template-columns: repeat(auto-fit,minmax(280px,1fr));
++    gap: 16px;
++    margin: 0 0 12px;
++  }
++  .config-transfer-card {
++    display: grid;
++    gap: 12px;
++    align-content: start;
++    margin: 0;
++    padding: 14px 16px;
++    border: 1px solid var(--line);
++    border-radius: 8px;
++  }
++  .config-transfer-card legend {
++    padding: 0 4px;
++    font-size: 12px;
++    font-weight: 600;
++  }
+   .settings-warning:not(:empty) {
+     margin: 0 0 14px;
+   }
+diff --git a/desktop/ui/types.d.ts b/desktop/ui/types.d.ts
+index 7d2a5c0..c49feb0 100644
+--- a/desktop/ui/types.d.ts
++++ b/desktop/ui/types.d.ts
+@@ -46,6 +46,16 @@ execution: Discovery,
+  */
+ managed: boolean, };
+ 
++export type ConfigTransfer = { 
++/**
++ * The written export file; `None` for an import.
++ */
++path: string | null, 
++/**
++ * A Chinese summary of what was exported or imported (never any secret).
++ */
++message: string, };
++
+ export type CookieStatus = { 
+ /**
+  * The managed copy `~/.multi-search/twitter-cookies.json` exists.
+diff --git a/tests/test_docs_sync.py b/tests/test_docs_sync.py
+index 7156355..8c0652d 100644
+--- a/tests/test_docs_sync.py
++++ b/tests/test_docs_sync.py
+@@ -44,15 +44,15 @@ def _local_links(path):
+ class ReadmeDesktopTests(unittest.TestCase):
+     def test_desktop_section_lists_exactly_the_pages_the_ui_mounts(self):
+         pages = _pages()
+-        self.assertEqual(len(pages), 8, "pages.js must define the eight management pages")
++        self.assertEqual(len(pages), 9, "pages.js must define the nine management pages")
+         self.assertEqual(
+             [(page["number"], page["label"]) for page in pages],
+             [("01", "概览与测试"), ("02", "安装 CLI"), ("03", "Agent Skill"),
+              ("04", "服务商"), ("05", "用量"), ("06", "搜索设置"),
+-             ("07", "抓取设置"), ("08", "Cookie 导入")],
++             ("07", "抓取设置"), ("08", "Cookie 导入"), ("09", "配置迁移")],
+         )
+         readme = README.read_text(encoding="utf-8")
+-        self.assertIn("共 8 个页面", readme)
++        self.assertIn("共 9 个页面", readme)
+         rows = _readme_rows(readme)
+         self.assertEqual(
+             rows,
