@@ -3,14 +3,22 @@
 const KEY = 'multi-search.test-search-history';
 export const HISTORY_LIMIT = 8;
 
-const same = (a, b) => a.query === b.query && a.route === b.route && a.sources.join(',') === b.sources.join(',');
+const same = (a, b) => a.query === b.query && a.route === b.route && a.sources?.join(',') === b.sources?.join(',');
+
+// An unknown or malformed selection is NOT the same as "use the current group".
+function names(value) {
+  return Array.isArray(value) && value.every(s => typeof s === 'string' && s.trim()) ? value : null;
+}
 
 function clean(item) {
   if (!item || typeof item.query !== 'string' || !item.query.trim()) return null;
   return {
     query: item.query.slice(0, 2000),
-    route: typeof item.route === 'string' ? item.route : 'default',
-    sources: Array.isArray(item.sources) ? item.sources.filter(s => typeof s === 'string') : [],
+    route: typeof item.route === 'string' ? item.route : '',
+    sources: names(item.sources),
+    // Old entries do not prove which providers belonged to the group at the time.
+    destinations: names(item.destinations),
+    timeoutOverridden: item.timeoutOverridden === true,
     timeout: Number.isFinite(item.timeout) ? item.timeout : null,
   };
 }

@@ -37,11 +37,19 @@ test('a broken or missing storage never throws', () => {
 
 const ready = { status: 'ready', path: '/x/multi-search', version: '0.4.1', reason: '' };
 
-async function mountPage(storage, starts) {
+const settings = () => ({
+  route: 'default', effective_timeout: 60, effective_timeouts: { default: 60, dev: 5 },
+  routes: { default: { label: '默认', sources: ['brave'] }, dev: { label: '开发', sources: ['hackernews'] } },
+  disabled_sources: [],
+});
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+async function mountPage(storage, starts, settingsView = settings) {
   const window = new Window();
   const root = window.document.createElement('main');
   window.document.body.append(root);
   const api = {
+    settingsView,
     detect: async () => ({ app: ready, user: ready, restart_required: false, execution: ready, managed: false }),
     start: async options => { starts.push(options); return starts.length; },
     poll: async id => ({ id, status: 'success', exit_code: 0, payload: { outcome: 'success', results: [], errors: [] }, error: '', progress: [] }),
@@ -59,6 +67,7 @@ test('a started search is remembered and one tap runs it again with the same opt
 
   root.querySelector('[data-field="query"]').value = 'PLC 报警代码';
   root.querySelector('[data-field="route"]').value = 'dev';
+  root.querySelector('[data-field="route"]').dispatchEvent(new window.Event('change'));
   root.querySelector('[data-search-form]').requestSubmit();
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(root.querySelector('[data-history]').hidden, false);
@@ -71,7 +80,8 @@ test('a started search is remembered and one tap runs it again with the same opt
   chip.click();
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(starts.length, 2);
-  assert.deepEqual(starts[1], starts[0], 'the tap repeats the same query, route, sources and timeout');
+  assert.deepEqual(starts[0].sources, [], 'plain searches still let the CLI resolve the group');
+  assert.deepEqual(starts[1], { ...starts[0], sources: ['hackernews'] }, 'the replay pins the same active sources');
   assert.equal(root.querySelectorAll('.search-history-run').length, 1, 'a repeat does not add a second chip');
   page.dispose();
 
@@ -97,4 +107,113 @@ test('history text is rendered as text and clear removes everything', async () =
   assert.equal(storage.data['multi-search.test-search-history'], undefined);
   page.dispose();
   window.close();
+});
+
+async function historyPage(t, row, settingsView = settings) {
+  const storage = memoryStorage();
+  createHistory(storage).add({ query: 'local test', route: 'dev', sources: [], timeout: 60, ...row });
+  const starts = [];
+  const { window, root, page } = await mountPage(storage, starts, settingsView);
+  t.after(() => { page.dispose(); window.close(); });
+  const field = name => root.querySelector(`[data-field="${name}"]`);
+  const select = (name, value) => {
+    field(name).value = value;
+    field(name).dispatchEvent(new window.Event('change'));
+  };
+  const replay = async () => { root.querySelector('.search-history-run').click(); await tick(); };
+  const submit = async () => { root.querySelector('[data-search-form]').requestSubmit(); await tick(); };
+  return { starts, storage, root, field, select, replay, submit };
+}
+
+test('deleted route: replay only fills the query, and even Enter waits for explicit reselection', async t => {
+  const prior = settings();
+  prior.routes.old_group = { label: 'Old', sources: ['exa'] };
+  let view = prior;
+  const { starts, root, field, select, replay, submit } = await historyPage(t, { route: 'old_group' }, () => view);
+  view = settings(); // deleted while the page was open
+  await replay();
+  assert.equal(field('query').value, 'local test');
+  assert.match(root.querySelector('[data-execution-error]').textContent, /原路由.*重新选择/);
+  assert.equal(root.querySelector('[data-action="search"]').disabled, true);
+  await submit();
+  assert.deepEqual(starts, []);
+  select('route', 'dev');
+  assert.match(root.textContent, /当前搜索源：Hacker News/);
+  assert.equal(starts.length, 0);
+  await submit();
+  assert.deepEqual(starts, [{ query: 'local test', route: 'dev', sources: ['hackernews'], timeout: 5 }]);
+});
+
+test('unavailable, disabled, malformed and unrepresentable source selections cannot broaden to the route', async t => {
+  const view = settings();
+  view.disabled_sources = ['exa'];
+  for (const sources of [['retired'], ['exa'], [42], ['brave', 'tavily'], null]) {
+    const { starts, root, select, replay, submit } = await historyPage(t, { sources }, () => view);
+    await replay();
+    await submit();
+    assert.deepEqual(starts, []);
+    assert.match(root.textContent, /重新选择搜索源/);
+    select('sources', 'hackernews');
+    await submit();
+    assert.deepEqual(starts[0].sources, ['hackernews']);
+  }
+});
+
+test('changed groups and legacy group history require confirmation and show only active destinations', async t => {
+  const view = settings();
+  view.routes.dev.sources = ['hackernews', 'exa', 'brave'];
+  view.disabled_sources = ['brave'];
+  for (const destinations of [null, ['hackernews']]) {
+    const { starts, root, replay, submit, storage } = await historyPage(t, { destinations }, () => structuredClone(view));
+    await replay();
+    const message = root.querySelector('[data-execution-error]').textContent;
+    assert.match(message, destinations ? /已变化/ : /旧记录未保存/);
+    assert.match(message, /Hacker News、Exa/);
+    assert.doesNotMatch(message, /Brave/);
+    assert.deepEqual(starts, []);
+    assert.deepEqual(createHistory(storage).list()[0].destinations, destinations, 'preview does not rewrite history');
+    await submit();
+    assert.deepEqual(starts[0].sources, ['hackernews', 'exa']);
+    assert.deepEqual(createHistory(storage).list()[0].sources, [], 'group mode survives the explicit CLI arguments');
+    await replay();
+    assert.deepEqual(starts[1], starts[0], 'confirmed group now has a comparable snapshot');
+  }
+});
+
+test('Enter cannot race a pending history check and an unreadable view cannot authorize replay', async t => {
+  let reject;
+  let first = true;
+  const view = () => {
+    if (first) { first = false; return settings(); }
+    return new Promise((_, fail) => { reject = fail; });
+  };
+  const { starts, root, replay, submit } = await historyPage(t, { destinations: ['hackernews'] }, view);
+  await replay();
+  await submit();
+  assert.deepEqual(starts, []);
+  reject(new Error('unreadable'));
+  await tick();
+  await submit();
+  assert.deepEqual(starts, []);
+  assert.match(root.textContent, /无法核对当前配置/);
+});
+
+test('route changes refresh retrieval timeout, preserving a manual override through replay', async t => {
+  const { starts, field, select, replay, submit } = await historyPage(t, {});
+  assert.equal(field('timeout').value, '60');
+  field('query').value = 'timing test';
+  select('route', 'dev');
+  assert.equal(field('timeout').value, '5');
+  await submit();
+  assert.equal(starts[0].timeout, 5);
+  select('timeout', '19');
+  select('route', 'default');
+  assert.equal(field('timeout').value, '19');
+  await submit();
+  select('timeout', '12');
+  await replay();
+  assert.equal(starts[2].timeout, 19);
+  select('timeout', '');
+  select('route', 'dev');
+  assert.equal(field('timeout').value, '5');
 });

@@ -448,6 +448,10 @@ pub struct SettingsView {
     /// True when the stored timeout is outside `timeout_min..=timeout_max`. Only an edited value
     /// must be in range.
     pub timeout_out_of_range: bool,
+    // Internal watchdog fallback for older CLIs that do not report stage budgets.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub(crate) scrape_timeout: u64,
     pub effective_timeout: u32,
     pub effective_timeouts: BTreeMap<String, u32>,
     pub routes: RouteMap,
@@ -1118,6 +1122,7 @@ fn unreadable_view(path: Option<PathBuf>, environment: &RuntimeEnvironment, reas
         timeout_min: TIMEOUT_MIN,
         timeout_max: TIMEOUT_MAX,
         timeout_out_of_range: false,
+        scrape_timeout: crate::execution::body_timeout(None),
         effective_timeout: 60,
         effective_timeouts: BTreeMap::new(),
         routes: RouteMap::new(),
@@ -1243,6 +1248,7 @@ pub fn view(environment: &RuntimeEnvironment) -> SettingsView {
         route,
         timeout,
         timeout_configured,
+        scrape_timeout: crate::execution::body_timeout(object.get("scrape_timeout")),
         effective_timeout,
         effective_timeouts,
         routes,

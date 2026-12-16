@@ -28,6 +28,55 @@ pub(crate) fn is_allowed_source(name: &str) -> bool {
     provider::is_allowed_source(name)
 }
 
+/// The CLI accepts integer strings as well as numeric scrape_timeout values.
+/// This fallback is used only with a CLI predating search_stage_budgets.
+pub(crate) fn body_timeout(value: Option<&Value>) -> u64 {
+    match value {
+        Some(Value::String(s)) => s.trim().parse::<i64>().ok().map(|v| v.max(0) as u64),
+        Some(Value::Number(n)) => n.as_f64().map(|v| v as u64),
+        Some(Value::Bool(b)) => Some(u64::from(*b)),
+        _ => None,
+    }
+    .unwrap_or(60)
+}
+
+/// --timeout bounds retrieval, not the whole process. Prefer the CLI's own resolved
+/// budgets (including CLI-only config). Keep the original startup/exit allowance.
+fn search_watchdog(search: u32, doctor: &Value, fallback_rerank: u32, fallback_fetch: u64) -> Duration {
+    let budgets = &doctor["search_stage_budgets"];
+    let rerank = budgets["rerank_s"]
+        .as_f64()
+        .filter(|s| (0.0..=60.0).contains(s))
+        .map(|s| s.ceil() as u64)
+        .unwrap_or(u64::from(fallback_rerank));
+    let fetch = budgets["fetch_s"].as_u64().unwrap_or(fallback_fetch);
+    Duration::from_secs((u64::from(search) + rerank + 10).saturating_add(fetch))
+}
+
+#[cfg(test)]
+mod watchdog_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn process_budget_includes_serial_stages_after_retrieval() {
+        let doctor = json!({"search_stage_budgets": {"rerank_s": 12.5, "fetch_s": 95}});
+        assert_eq!(search_watchdog(5, &doctor, 0, 60).as_secs(), 123);
+        let disabled = json!({"search_stage_budgets": {"rerank_s": 0, "fetch_s": 0}});
+        assert_eq!(search_watchdog(5, &disabled, 10, 60).as_secs(), 15);
+    }
+
+    #[test]
+    fn older_cli_still_has_time_for_default_and_custom_fetch_budgets() {
+        let old = json!({});
+        assert_eq!(search_watchdog(5, &old, 0, body_timeout(None)).as_secs(), 75);
+        let custom = body_timeout(Some(&json!("120")));
+        assert_eq!(search_watchdog(5, &old, 30, custom).as_secs(), 165);
+        assert_eq!(body_timeout(Some(&json!(-1))), 0);
+        assert_eq!(search_watchdog(90, &old, 60, u64::MAX).as_secs(), u64::MAX);
+    }
+}
+
 /// Keys the CLI's body-fetch stage may use for any search (Jina reader plus the scrape backends).
 const FETCH_CREDENTIALS: &[&str] = &[
     "JINA_API_KEY", "JINA_KEY", "EXA_API_KEY", "FIRECRAWL_API_KEY", "TAVILY_API_KEY",
@@ -207,6 +256,12 @@ impl ExecutionManager<'_> {
         let cli = self.discovery.execution_path()?;
         let doctor = crate::credential_commands::storage_cli_doctor(self.environment, &cli)?;
         let progress = crate::credential_commands::supports_search_progress(&doctor);
+        let fallback_rerank = if settings.ranking.mode == "rrf_model" {
+            settings.ranking.rerank_timeout
+        } else {
+            0
+        };
+        let timeout = search_watchdog(options.timeout, &doctor, fallback_rerank, settings.scrape_timeout);
         let mut slot = self
             .execution_slot
             .lock()
@@ -255,7 +310,7 @@ impl ExecutionManager<'_> {
             },
             process: Some(process),
             started: Instant::now(),
-            timeout: Duration::from_secs((options.timeout + 10) as u64),
+            timeout,
             secrets: crate::redaction::secrets(&self.environment),
             stderr_cursor: 0,
         }));

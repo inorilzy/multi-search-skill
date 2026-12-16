@@ -58,6 +58,24 @@ class ConfigurationDiagnosticsTests(unittest.TestCase):
                 self.assertTrue(data["config_error"])
                 self.assertFalse(data["network_checked"])
 
+    def test_doctor_cli_reports_resolved_post_search_stage_budgets(self):
+        ranking = {"mode": "rrf_model", "model": "test", "base_url": "https://example.invalid",
+                   "rerank_timeout": 12.5}
+        cases = [
+            ({}, 0, 60),
+            ({"scrape_timeout": "95", "scrape_backend_timeout": 2, "ranking": ranking}, 12.5, 95),
+            ({"scrape_timeout": 0, "ranking": {**ranking, "model_weight": 0}}, 0, 0),
+        ]
+        for settings, rerank, fetch in cases:
+            with self.subTest(settings=settings):
+                self.path.write_text(json.dumps(settings), encoding="utf-8")
+                stdout = io.StringIO()
+                code = cli.main(["doctor", "--no-keys", "--format", "json"], stdout=stdout, stderr=io.StringIO())
+                self.assertEqual(code, 0)
+                data = json.loads(stdout.getvalue())
+                self.assertEqual(data["search_stage_budgets"], {"rerank_s": rerank, "fetch_s": fetch})
+                self.assertFalse(data["network_checked"])
+
     def test_doctor_reports_missing_explicit_config(self):
         data = service.doctor_data(include_keys=False)
         self.assertFalse(data["config_loaded"])

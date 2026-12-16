@@ -8,16 +8,11 @@ from .search.query_plan import build_query_plan
 from .search.query_policy import QueryFusionPolicy
 from .search.resolve import SearchPlanRequest, resolve_search_plan
 from .search.search_runner import ALL_SOURCE_NAMES, available_routes
+from .search.rerank import RerankPolicy
 from .state import runtime
 from .state.keys import (
-    DISPLAY_KEYS_FILE,
-    KEY_ENV_NAMES,
-    KeysError,
-    count_jina_keys,
-    credential_entries,
-    default_keys_file,
-    key_sources,
-    keys_file_permission_warning,
+    DISPLAY_KEYS_FILE, KEY_ENV_NAMES, KeysError, count_jina_keys, credential_entries,
+    default_keys_file, key_sources, keys_file_permission_warning,
 )
 from .state.operations import key_status, site_scraper_stats
 from .state.state_store import StateStore
@@ -75,9 +70,7 @@ def doctor_data(include_keys: bool = True, include_network: bool = False) -> dic
     try:
         keys = credential_entries(runtime.load_runtime_keys(doctor_config))
     except KeysError as exc:
-        # doctor exists to diagnose key problems, so a corrupt keys file must be
-        # reported, not raised — otherwise the one tool that could explain the
-        # failure becomes unusable.
+        # A corrupt key file should be diagnosed, not raised.
         keys_error = str(exc)
     store = StateStore()
     config_path, config_path_source = resolve_config_path_source()
@@ -126,6 +119,13 @@ def doctor_data(include_keys: bool = True, include_network: bool = False) -> dic
     }
     if config_error:
         data["config_error"] = config_error
+    else:
+        # Desktop passes its own --timeout for retrieval. These stages follow it serially.
+        policy = RerankPolicy.from_config(config)
+        data["search_stage_budgets"] = {
+            "rerank_s": policy.rerank_timeout if policy.enabled and policy.model_weight else 0,
+            "fetch_s": doctor_plan.scrape_timeout,
+        }
     if include_network:
         from .support.http import urlopen_retry
 
