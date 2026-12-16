@@ -1169,11 +1169,16 @@ pub fn view(environment: &RuntimeEnvironment) -> SettingsView {
         Ok(state) => state,
         Err(reason) => return unreadable_view(path, environment, reason),
     };
-    let configured_timeout = object
-        .get("timeout")
-        .and_then(Value::as_u64)
-        .filter(|timeout| *timeout >= 1 && *timeout <= u32::MAX as u64)
-        .map(|timeout| timeout as u32);
+    // Legacy config accepts integer strings. A configured zero is an
+    // out-of-range preview, not permission to silently substitute 60 seconds.
+    let configured_timeout = object.get("timeout").and_then(|v| {
+        let value = match v {
+            Value::String(s) => s.trim().parse::<i64>().ok()?,
+            Value::Number(n) => n.as_i64()?,
+            _ => return None,
+        };
+        u32::try_from(value.max(0)).ok()
+    });
     let timeout_configured = configured_timeout.is_some();
     let timeout = configured_timeout.unwrap_or_else(|| route_default_timeout(&route));
     // Non-string entries are reported in their JSON spelling so the UI can show them.

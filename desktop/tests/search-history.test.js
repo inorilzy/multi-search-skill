@@ -44,7 +44,8 @@ const settings = () => ({
 });
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
-async function mountPage(storage, starts, settingsView = settings) {
+async function mountPage(storage, starts, settingsView = settings, activeSources = options =>
+  options.sources.length ? options.sources : settings().routes[options.route]?.sources) {
   const window = new Window();
   const root = window.document.createElement('main');
   window.document.body.append(root);
@@ -52,7 +53,9 @@ async function mountPage(storage, starts, settingsView = settings) {
     settingsView,
     detect: async () => ({ app: ready, user: ready, restart_required: false, execution: ready, managed: false }),
     start: async options => { starts.push(options); return starts.length; },
-    poll: async id => ({ id, status: 'success', exit_code: 0, payload: { outcome: 'success', results: [], errors: [] }, error: '', progress: [] }),
+    poll: async id => ({ id, status: 'success', exit_code: 0, payload: {
+      outcome: 'success', results: [], errors: [], diagnostics: { active_sources: await activeSources(starts[id - 1]) },
+    }, error: '', progress: [] }),
     cancel: async () => ({ status: 'cancelled' }),
   };
   const page = await mountDiagnostics(root, api, { pollInterval: 1, storage });
@@ -167,7 +170,7 @@ test('changed groups and legacy group history require confirmation and show only
     const { starts, root, replay, submit, storage } = await historyPage(t, { destinations }, () => structuredClone(view));
     await replay();
     const message = root.querySelector('[data-execution-error]').textContent;
-    assert.match(message, destinations ? /已变化/ : /旧记录未保存/);
+    assert.match(message, destinations ? /已变化/ : /历史记录未确认/);
     assert.match(message, /Hacker News、Exa/);
     assert.doesNotMatch(message, /Brave/);
     assert.deepEqual(starts, []);
@@ -216,4 +219,83 @@ test('route changes refresh retrieval timeout, preserving a manual override thro
   select('timeout', '');
   select('route', 'dev');
   assert.equal(field('timeout').value, '5');
+});
+
+test('history records the CLI destinations, not an outdated settings preview for the same route', async t => {
+  const storage = memoryStorage();
+  const starts = [];
+  // External settings change after the page's initial snapshot, before CLI execution.
+  let members = ['hackernews'];
+  const view = () => ({
+    ...settings(), routes: { default: { label: '默认', sources: [...members] } },
+  });
+  const { window, root, page } = await mountPage(storage, starts, view, () => [...members]);
+  t.after(() => { page.dispose(); window.close(); });
+  members = ['exa'];
+  root.querySelector('[data-field="query"]').value = 'group change';
+  root.querySelector('[data-search-form]').requestSubmit();
+  await tick();
+  assert.deepEqual(starts[0].sources, []);
+  assert.deepEqual(createHistory(storage).list()[0].destinations, ['exa']);
+  members = ['hackernews'];
+  root.querySelector('.search-history-run').click();
+  await tick();
+  assert.equal(starts.length, 1, 'no request to a destination absent from the last run');
+  assert.match(root.querySelector('[data-execution-error]').textContent, /搜索源已变化。当前搜索源：Hacker News/);
+  root.querySelector('[data-action="search"]').click();
+  await tick();
+  assert.deepEqual(starts[1].sources, ['hackernews'], 'confirmation pins the displayed destinations');
+});
+
+test('missing or malformed CLI destinations never authorize replay, except a known explicit source', async t => {
+  const storage = memoryStorage();
+  const starts = [];
+  let reported;
+  const { window, root, page } = await mountPage(storage, starts, settings, () => reported);
+  t.after(() => { page.dispose(); window.close(); });
+  const history = createHistory(storage);
+  const query = root.querySelector('[data-field="query"]');
+  const form = root.querySelector('[data-search-form]');
+  for (const [i, value] of [undefined, ['brave', null]].entries()) {
+    reported = value;
+    query.value = `unknown ${i}`;
+    form.requestSubmit();
+    await tick();
+    assert.equal(history.list()[0].destinations, null);
+    const before = starts.length;
+    root.querySelector('.search-history-run').click();
+    await tick();
+    assert.equal(starts.length, before);
+    assert.match(root.querySelector('[data-execution-error]').textContent, /历史记录未确认/);
+    form.requestSubmit();
+    await tick();
+    assert.deepEqual(starts[starts.length - 1].sources, ['brave']);
+    assert.equal(history.list()[0].destinations, null, 'a pinned replay is not terminal evidence');
+  }
+  root.querySelector('[data-field="sources"]').value = 'hackernews';
+  query.value = 'explicit';
+  form.requestSubmit();
+  await tick();
+  assert.deepEqual(history.list()[0].destinations, ['hackernews']);
+  const before = starts.length;
+  root.querySelector('.search-history-run').click();
+  await tick();
+  assert.deepEqual(starts[before].sources, ['hackernews']);
+});
+
+test('a late terminal response cannot restore cleared history', async t => {
+  const storage = memoryStorage();
+  createHistory(storage).add({ query: 'first', route: 'default', sources: [] });
+  let finish;
+  const { window, root, page } = await mountPage(storage, [], settings,
+    () => new Promise(resolve => { finish = resolve; }));
+  t.after(() => { page.dispose(); window.close(); });
+  root.querySelector('[data-field="query"]').value = 'pending';
+  root.querySelector('[data-search-form]').requestSubmit();
+  await tick();
+  root.querySelector('[data-action="history-clear"]').click();
+  finish(['brave']);
+  await tick();
+  assert.deepEqual(createHistory(storage).list(), []);
+  assert.equal(root.querySelector('[data-history]').hidden, true);
 });

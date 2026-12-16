@@ -49,6 +49,7 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
   let historyStorage = storage;
   if (historyStorage === undefined) { try { historyStorage = root.ownerDocument.defaultView?.localStorage; } catch { historyStorage = null; } }
   const history = createHistory(historyStorage);
+  let pendingHistory = null;
   const field = name => root.querySelector(`[data-field="${name}"]`);
   const routeField = field('route'), sourceField = field('sources'), timeoutField = field('timeout');
   let routeView = null, timeoutOverridden = false, checkingHistory = false, replay = false;
@@ -113,7 +114,11 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
   root.querySelector('[data-history]').addEventListener('click', async event => {
     const target = event.target.closest('button');
     if (!target) return;
-    if (target.dataset.action === 'history-clear') { renderHistory(history.clear()); return; }
+    if (target.dataset.action === 'history-clear') {
+      pendingHistory = null;
+      renderHistory(history.clear());
+      return;
+    }
     if (target.dataset.historyRemove !== undefined) { renderHistory(history.remove(Number(target.dataset.historyRemove))); return; }
     // Use the displayed row even if another window has reordered local storage.
     const item = displayedHistory[Number(target.dataset.historyIndex)];
@@ -156,9 +161,9 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
     if (timeoutOverridden) timeoutField.value = String(item.timeout);
     else syncTimeout();
     controls(false);
-    const previous = item.sources.length ? item.sources : item.destinations;
+    const previous = item.destinations ?? (item.sources.length ? item.sources : null);
     if (!previous || previous.length !== current.length || current.some(name => !previous.includes(name))) {
-      confirmDestinations(previous ? '分组的搜索源已变化。' : '旧记录未保存当时的分组成员。');
+      confirmDestinations(previous ? '搜索源已变化。' : '历史记录未确认当时的搜索源。');
       return;
     }
     root.querySelector('[data-search-form]').requestSubmit();
@@ -262,12 +267,24 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
     flow.update(Array.isArray(status.progress) ? status.progress : [], status.status === 'running');
     controls(status.status === 'running');
   }
+  function rememberTerminal(status) {
+    const entry = pendingHistory;
+    if (!entry || status.status === 'running') return;
+    pendingHistory = null;
+    // A route preview can be stale. Only the CLI's own terminal plan or an
+    // explicit user selection may attest to this history entry's destinations.
+    const reported = status.payload?.diagnostics?.active_sources;
+    const names = Array.isArray(reported) && reported.every(name => typeof name === 'string' && isAllowedSource(name));
+    const destinations = names ? [...new Set(reported)] : (entry.sources.length ? entry.sources : null);
+    renderHistory(history.add({ ...entry, destinations }));
+  }
   async function poll(id = activeId, run = ownerRun) {
     if (disposed || id === null || id !== activeId) return;
     const seq = pollSeq;
     try {
       const state = await api.poll(id);
       if (disposed || activeId !== id || seq !== pollSeq) return;
+      rememberTerminal(state);
       renderExecution(state);
       if (state.status === 'running') timer = setTimeout(() => void poll(id, run), pollInterval); else activeId = null;
     } catch (error) {
@@ -306,6 +323,7 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
       if (activeId !== id) return;
       activeId = null;
       finishRound(run);
+      rememberTerminal(state);
       renderExecution(state);
     } catch (error) {
       if (disposed || seq !== cancelSeq) return;
@@ -332,19 +350,17 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
       confirmDestinations('');
       return;
     }
-    const entry = { ...options, destinations: targets, timeoutOverridden };
     // Pin reviewed history sources so the CLI cannot expand a different group after
     // another process edits it. Store the group selection separately in history.
     const request = replay && !options.sources.length ? { ...options, sources: targets } : options;
     const run = startRound();
+    pendingHistory = { ...options, timeoutOverridden };
     starting = true; cancelIntent = false; cancelUnconfirmed = false; controls(true); root.querySelector('[data-results]').textContent = ''; flow.reset();
     renderExecution({ status: 'running' });
     try {
       const id = await api.start(request);
       if (disposed) { await Promise.resolve(api.cancel(id)).catch(() => {}); return; }
-      // Only a search the backend accepted is remembered; a page that already left renders nothing.
       replay = false;
-      renderHistory(history.add(entry));
       activeId = id;
       if (cancelIntent) {
         // The user already clicked cancel: cancel this execution before showing it as running.
@@ -357,6 +373,7 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
     } catch (error) {
       if (disposed) return;
       activeId = null;
+      pendingHistory = null;
       renderExecution({ status: 'failed', error: `${showError(executionError, error, '启动失败，请检查 CLI 与搜索参数后重试。').message}` });
     } finally { if (run === runSeq) { starting = false; cancelIntent = false; } }
   });
@@ -413,9 +430,9 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
         const option = root.ownerDocument.createElement('option');
         option.value = id;
         option.textContent = `${route.label} / ${id}`;
-        option.selected = id === view.route;
         routeField.append(option);
       }
+      routeField.value = view.route;
       routeView = view;
       for (const option of sourceField.options) {
         option.disabled = !!view.disabled_sources?.includes(option.value);

@@ -1078,6 +1078,21 @@ fn an_absent_timeout_reports_the_route_default_and_is_never_written_when_not_edi
 }
 
 #[test]
+fn numeric_string_timeout_matches_the_cli_and_zero_never_silently_becomes_sixty() {
+    let s = Sandbox::new("legacy-timeout");
+    let e = s.env(&[]);
+    fixture::save(&e, &input("default", 30, &[])).unwrap();
+    for (body, expected) in [(r#"{"timeout":" 5 "}"#, 5), (r#"{"timeout":0}"#, 0)] {
+        s.replace(body);
+        let view = fixture::view(&e);
+        assert!(view.timeout_configured);
+        assert_eq!(view.effective_timeout, expected);
+        assert_eq!(view.effective_timeouts["fast"], expected);
+        assert_eq!(view.timeout_out_of_range, expected == 0);
+    }
+}
+
+#[test]
 fn an_out_of_range_stored_timeout_is_shown_as_is_and_preserved_when_not_edited() {
     let s = Sandbox::new("timeout-wide");
     let e = s.env(&[]);
