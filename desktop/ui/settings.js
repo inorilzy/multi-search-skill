@@ -1,7 +1,7 @@
 import { pageRoot, confirmInline, disposePage } from './dom.js';
 import { showError } from './api.js';
 // 搜索默认设置与可编辑路由分组。Rust SettingsView 是路由定义的唯一来源；
-// 本页面不复制内置表，并始终保存完整草稿。
+// 本页面不复制内置表，只提交改动的字段。
 
 import { SOURCES } from './credentials.js';
 import { ROUTES as CATALOG_ROUTES } from './catalog.js';
@@ -129,7 +129,7 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
         <details class="config-details"><summary>配置数据库信息</summary><dl class="cred-status"><dt>配置数据库</dt><dd class="status-text" data-status="path"></dd><dt>路径来源</dt><dd class="status-text" data-status="path-source"></dd></dl><p class="note" data-info="env" role="status"></p></details>
       </section>
 
-      <div class="settings-savebar"><div><strong class="status-text" data-status="save" aria-live="polite"></strong><small class="status-text" data-status="draft">尚未读取设置</small></div><button type="submit" class="primary" data-action="save" disabled>保存全部设置</button></div>
+      <div class="settings-savebar"><div><strong class="status-text" data-status="save" aria-live="polite"></strong><small class="status-text" data-status="draft">尚未读取设置</small></div><button type="submit" class="primary" data-action="save" disabled>保存设置</button></div>
     </form>
     <div data-refresh-confirm></div>`;
 
@@ -142,11 +142,8 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
   let timeoutConfigured = true;
   let timeoutMin = 1;
   let timeoutMax = 90;
-  // The timeout exactly as loaded: saving sends `timeout: null` unless the user changed it, so the
-  // stored value (or its absence) is never silently rewritten.
-  let loadedTimeout = '';
-  // The per-site cap exactly as loaded; saving sends null (keep it) unless the user changed it.
-  let loadedMaxPerSite = '';
+  // Snapshot of the controls, not a copy of SQLite defaults. An untouched field stays null.
+  let baseline;
   let maxPerSiteBounds = [1, 15];
   let effectiveTimeouts = new Map();
   let disabledSources = new Set();
@@ -306,7 +303,7 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
       <label>何时使用<input data-edit="description" type="text" placeholder="可选，最多 120 个字符"><small>说明适合使用这个分组的场景，可留空。</small></label>
       <fieldset class="route-sources"><legend class="visually-hidden">搜索源（至少一个）</legend><div class="route-sources-head"><span class="route-sources-label">搜索源（至少一个）</span><span class="route-sources-count" data-source-count aria-live="polite"></span><div class="route-source-tools"><button type="button" data-source-action="all">全选</button><button type="button" data-source-action="none">全不选</button><button type="button" data-source-action="invert">反选</button></div></div><div class="route-source-grid" data-edit="sources"></div></fieldset>
       <p class="error-message route-form-error" data-edit-error ></p>
-      <div class="route-editor-foot"><small>应用后仍需点击“保存全部设置”写入配置。</small><div class="run-controls"><button type="button" data-action="close-editor">取消</button><button type="button" class="primary" data-action="apply-route">应用到草稿</button></div></div>`;
+      <div class="route-editor-foot"><small>应用后仍需点击“保存设置”写入配置。</small><div class="run-controls"><button type="button" data-action="close-editor">取消</button><button type="button" class="primary" data-action="apply-route">应用到草稿</button></div></div>`;
     const idField = panel.querySelector('[data-edit="id"]');
     idField.value = editing ? routeId : '';
     idField.readOnly = editing;
@@ -364,10 +361,13 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
     panel.querySelector('[data-action="apply-route"]').addEventListener('click', () => {
       const id = idField.value.trim();
       const timeoutText = panel.querySelector('[data-edit="timeout"]').value.trim();
+      // The checkbox grid follows catalog order, not necessarily the saved route order.
+      const checked = new Set(sourceBoxes().filter(box => box.checked).map(box => box.value));
+      const retained = initial.sources.filter(source => checked.delete(source));
       const candidate = {
         label: panel.querySelector('[data-edit="label"]').value.trim(),
         description: panel.querySelector('[data-edit="description"]').value.trim() || null,
-        sources: [...panel.querySelectorAll('[data-route-source]:checked')].map(box => box.value),
+        sources: [...retained, ...checked],
         timeout: timeoutText === '' ? null : Number(timeoutText),
       };
       const error = validateRoute(id, candidate, routes, { min: timeoutMin, max: timeoutMax }, editing ? routeId : null);
@@ -396,7 +396,7 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
     confirm.className = 'inline-confirm';
     confirm.setAttribute('data-inline-confirm', 'delete');
     const message = doc.createElement('p');
-    message.textContent = `删除“${routes.get(id).label}”后，仍需保存全部设置才会写入配置。`;
+    message.textContent = `删除“${routes.get(id).label}”后，仍需保存设置才会写入配置。`;
     const actions = doc.createElement('div');
     actions.className = 'run-controls';
     const yes = doc.createElement('button');
@@ -649,19 +649,19 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
     timeoutField.min = String(timeoutMin);
     timeoutField.max = String(timeoutMax);
     timeoutField.value = String(globalTimeout);
-    loadedTimeout = timeoutField.value;
     maxPerSiteBounds = [Number(view.max_results_per_site_min ?? 1), Number(view.max_results_per_site_max ?? 15)];
     const perSiteField = q('[data-field="max-per-site"]');
     perSiteField.min = String(maxPerSiteBounds[0]);
     perSiteField.max = String(maxPerSiteBounds[1]);
     perSiteField.value = String(Number(view.max_results_per_site ?? 3));
-    loadedMaxPerSite = perSiteField.value;
     q('[data-field="twitter"]').value = twitterPath;
     text('[data-status="path"]', view.config_path || '无法确定配置文件位置');
     text('[data-status="path-source"]', view.path_source === 'env' ? `隔离数据库 MULTI_SEARCH_CONFIG_DB（${view.file_present ? '已存在' : '尚未创建'}）` : `用户 SQLite 配置（${view.file_present ? '已存在' : '尚未创建'}）`);
-    const notes = view.read_source === 'cli_env'
-      ? [CLI_ENV_NOTICE]
-      : ['SQLite 是唯一生效配置来源；旧 JSON、环境变量和旧凭据文件不会自动生效。'];
+    const notes = [];
+    if (view.read_source === 'cli_env') notes.push(CLI_ENV_NOTICE);
+    else if (view.read_source === 'user') notes.push('当前读取 ~/.multi-search/multi-search-config.json。首次保存会将设置写入 SQLite，原文件不变。');
+    else if (view.read_source === 'sqlite') notes.push('SQLite 是唯一生效配置来源；修改旧 JSON 不会自动生效。');
+    else if (view.read_source === 'defaults') notes.push('当前使用内置默认设置，保存后写入 SQLite。');
     if (view.timeout_configured === false) notes.push('配置中没有显式的全局超时，当前显示的是 CLI 内置值；不修改则保存时不会写入。');
     if (view.timeout_out_of_range) notes.push(`已保存的超时 ${view.timeout} 秒超出 ${timeoutMin} 到 ${timeoutMax} 秒；不修改则原样保留。`);
     if (view.unknown_disabled_sources?.length) notes.push(`配置中还有无法识别的禁用项（${view.unknown_disabled_sources.join('、')}），保存时会原样保留。`);
@@ -678,15 +678,27 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
     text('[data-info="error"]', view.status === 'config_unreadable' ? view.message || '现有配置无法读取，保存已被阻止。' : '');
     closeEditor(true);
     renderAll();
+    baseline = draftSnapshot();
     setEnabled(view.status !== 'config_unreadable' && routes.size > 0 && routes.has(selectedRoute));
   }
 
-  function validateDraft() {
+  function draftSnapshot() {
+    return {
+      timeout: q('[data-field="timeout"]').value.trim(),
+      maxPerSite: q('[data-field="max-per-site"]').value.trim(),
+      route: selectedRoute,
+      routes: JSON.stringify(routesObject(routes)),
+      twitter: q('[data-field="twitter"]').value,
+      ranking: JSON.stringify(ranking),
+    };
+  }
+
+  function validateDraft(rankingEdited) {
     if (!routes.size) return '至少需要一个搜索分组。';
     if (!routes.has(selectedRoute)) return '请选择存在的默认路由。';
     // An untouched stored timeout is sent as null and kept verbatim, even when it is out of range;
     // only a value the user typed is checked against the backend bounds.
-    const timeoutEdited = q('[data-field="timeout"]').value.trim() !== loadedTimeout;
+    const timeoutEdited = q('[data-field="timeout"]').value.trim() !== baseline.timeout;
     if (timeoutEdited && (!Number.isInteger(globalTimeout) || globalTimeout < timeoutMin || globalTimeout > timeoutMax)) {
       return `全局超时需为 ${timeoutMin} 到 ${timeoutMax} 秒之间的整数。`;
     }
@@ -694,16 +706,16 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
       const error = validateRoute(id, route, new Map([...routes].filter(([other]) => other !== id)), { min: timeoutMin, max: timeoutMax }, id);
       if (error) return `${route.label || id}：${error}`;
     }
-    const rankingProblem = rankingError();
+    const rankingProblem = rankingEdited && rankingError();
     if (rankingProblem) return rankingProblem;
     return '';
   }
 
-  function draftPayload() {
-    const rawTimeout = q('[data-field="timeout"]').value.trim();
+  function draftPayload(draft) {
+    const rawTimeout = draft.timeout;
     // `null` keeps the stored timeout (including "no explicit value") untouched.
     let timeout = null;
-    if (rawTimeout !== loadedTimeout) {
+    if (rawTimeout !== baseline.timeout) {
       const value = Number(rawTimeout);
       if (!rawTimeout || !Number.isInteger(value) || value < timeoutMin || value > timeoutMax) {
         throw new Error(`全局超时必须是 ${timeoutMin} 到 ${timeoutMax} 秒之间的整数。`);
@@ -711,9 +723,9 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
       globalTimeout = value;
       timeout = value;
     }
-    const rawPerSite = q('[data-field="max-per-site"]').value.trim();
+    const rawPerSite = draft.maxPerSite;
     let maxPerSite = null;
-    if (rawPerSite !== loadedMaxPerSite) {
+    if (rawPerSite !== baseline.maxPerSite) {
       const value = Number(rawPerSite);
       const [low, high] = maxPerSiteBounds;
       if (!rawPerSite || !Number.isInteger(value) || value < low || value > high) {
@@ -721,18 +733,17 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
       }
       maxPerSite = value;
     }
-    twitterPath = q('[data-field="twitter"]').value;
-    const error = validateDraft();
+    const rankingEdited = draft.ranking !== baseline.ranking;
+    const error = validateDraft(rankingEdited);
     if (error) throw new Error(error);
     return {
-      route: selectedRoute,
+      route: draft.route === baseline.route ? null : draft.route,
       timeout,
-      disabled_sources: [...disabledSources],
-      routes: routesObject(routes),
-      twitter_cookies_path: twitterPath,
+      disabled_sources: null, // Only the sources page edits this list.
+      routes: draft.routes === baseline.routes ? null : routesObject(routes),
+      twitter_cookies_path: draft.twitter === baseline.twitter ? null : draft.twitter,
       max_results_per_site: maxPerSite,
-      // 关闭时提交 rrf 块（保留已填的端点与数值草稿），core 完全不调用模型。密钥不在这里。
-      ranking: { mode: rankingEnabled ? 'rrf_model' : 'rrf', base_url: ranking.base_url, model: ranking.model, candidate_limit: ranking.candidate_limit, batch_size: ranking.batch_size, rerank_timeout: ranking.rerank_timeout, model_weight: ranking.model_weight },
+      ranking: rankingEdited ? cloneRanking(ranking) : null,
     };
   }
 
@@ -741,10 +752,11 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
     if (refreshing) { text('[data-info="error"]', '正在刷新设置，请稍后再保存。'); return; }
     if (editorDirty) { text('[data-info="error"]', '分组编辑器还有未应用输入，请先“应用到草稿”或取消编辑。'); return; }
     let payload;
-    try { payload = draftPayload(); }
+    try { payload = draftPayload(draftSnapshot()); }
     catch (error) { text('[data-info="error"]', error.message); return; }
     saving = true;
     const savedRevision = revision;
+    const submitted = draftSnapshot(); // after validation/normalization, before any await
     q('[data-action="save"]').disabled = true;
     q('[data-action="refresh"]').disabled = true;
     text('[data-status="save"]', '保存中…');
@@ -757,6 +769,9 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
         text('[data-status="save"]', '已保存。');
       } else {
         loadedView = saved;
+        // Keep edits made during the request, but diff them against the acknowledged draft.
+        // In particular, reverting to the original value now needs a second write.
+        baseline = submitted;
         text('[data-status="save"]', '先前草稿已保存。');
         text('[data-status="draft"]', '保存期间又有修改，当前草稿仍未保存');
       }

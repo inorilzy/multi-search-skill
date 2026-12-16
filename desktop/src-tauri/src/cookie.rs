@@ -2,7 +2,6 @@
 //! `~/.multi-search/twitter-cookies.json` (0600, atomic); the settings field
 //! `twitter_cookies_path` then points at that copy. The source file is never modified or deleted.
 use crate::RuntimeEnvironment;
-use rusqlite::OptionalExtension;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, io::Read, path::{Path, PathBuf}};
@@ -106,14 +105,6 @@ pub(crate) fn managed_path(environment: &RuntimeEnvironment) -> Option<PathBuf> 
     crate::keys_file::path(&environment.variables).map(|keys| keys.with_file_name(FILE_NAME))
 }
 
-fn settings(connection: &rusqlite::Connection) -> Result<Map<String, Value>, String> {
-    let text: Option<String> = connection.query_row("SELECT data FROM settings WHERE id=1", [], |r| r.get(0))
-        .optional().map_err(|_| "Cookie 设置无法读取")?;
-    match text {
-        None => Ok(Map::new()),
-        Some(text) => serde_json::from_str::<Value>(&text).ok().and_then(|v| v.as_object().cloned()).ok_or("Cookie 设置无法读取".into()),
-    }
-}
 fn configured(map: &Map<String, Value>) -> Option<String> {
     map.get(SETTINGS_KEY).and_then(Value::as_str).filter(|p| !p.trim().is_empty()).map(str::to_string)
 }
@@ -122,17 +113,24 @@ fn same_path(a: &str, b: &Path) -> bool {
 }
 
 /// Change only `twitter_cookies_path` in the settings record, inside one IMMEDIATE transaction.
-fn set_configured(environment: &RuntimeEnvironment, change: impl FnOnce(&mut Map<String, Value>)) -> Result<Option<String>, String> {
+fn set_configured(
+    environment: &RuntimeEnvironment,
+    change: impl FnOnce(&mut Map<String, Value>),
+    update_file: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<String>, String> {
     let db = crate::config_db::path(&environment.variables).ok_or("无法定位配置数据库")?;
     let mut connection = crate::config_db::open(&db)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| "配置数据库事务失败")?;
-    let mut object = settings(&tx)?;
+    let mut object = crate::settings::read_write_base(&tx, environment)?;
     let before = object.clone();
     change(&mut object);
     if object != before {
         tx.execute("INSERT INTO settings(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data", [Value::Object(object.clone()).to_string()])
             .map_err(|_| "保存 Cookie 设置失败")?;
     }
+    // Never replace/delete the managed copy before validating the effective settings.
+    // File failures abort this transaction as well.
+    update_file()?;
     tx.commit().map_err(|_| "保存 Cookie 设置失败")?;
     Ok(configured(&object))
 }
@@ -148,10 +146,7 @@ fn view(environment: &RuntimeEnvironment, configured_path: Option<String>) -> Co
 }
 
 pub fn status(environment: &RuntimeEnvironment) -> Result<CookieStatus, String> {
-    let configured_path = match crate::config_db::path(&environment.variables) {
-        Some(db) if db.exists() => configured(&settings(&crate::config_db::open(&db)?)?),
-        _ => None,
-    };
+    let configured_path = configured(&crate::settings::cookie_settings(environment)?);
     Ok(view(environment, configured_path))
 }
 
@@ -177,10 +172,12 @@ pub fn import(environment: &RuntimeEnvironment, path: &Path, confirmed: bool) ->
     std::fs::create_dir_all(target.parent().expect("managed cookie path has a parent")).map_err(|_| "无法创建 ~/.multi-search 目录")?;
     let mut body = serde_json::to_vec_pretty(&value).map_err(|_| "无法序列化 Cookie")?;
     body.push(b'\n');
-    crate::secure_temp::replace_private_file(&target, &body).map_err(|_| "Cookie 导入失败，原文件未改动")?;
     let text = target.to_string_lossy().into_owned();
     let configured_path = set_configured(environment, |object| {
-        object.insert(SETTINGS_KEY.into(), Value::String(text.clone()));
+        object.insert(SETTINGS_KEY.into(), Value::String(text));
+    }, || {
+        crate::secure_temp::replace_private_file(&target, &body)
+            .map_err(|_| "Cookie 导入失败，原文件未改动".to_string())
     })?;
     Ok(view(environment, configured_path))
 }
@@ -188,16 +185,15 @@ pub fn import(environment: &RuntimeEnvironment, path: &Path, confirmed: bool) ->
 pub fn delete(environment: &RuntimeEnvironment, confirmed: bool) -> Result<CookieStatus, String> {
     if !confirmed { return Err("Confirm cookie deletion".into()); }
     let target = managed_path(environment).ok_or("无法定位用户目录")?;
-    match std::fs::remove_file(&target) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err("Cookie 删除失败".into()),
-    }
     // Clear the setting only when it points at the managed copy; another explicit file stays.
     let configured_path = set_configured(environment, |object| {
         if configured(object).is_some_and(|p| same_path(&p, &target)) {
             object.remove(SETTINGS_KEY);
         }
+    }, || match std::fs::remove_file(&target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("Cookie 删除失败".into()),
     })?;
     Ok(view(environment, configured_path))
 }

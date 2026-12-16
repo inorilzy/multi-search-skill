@@ -180,7 +180,22 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     rec.row.querySelector('[data-toggle-label]').textContent = settingsState ? rec.box?.checked ? '已启用' : '未启用' : '状态未知';
     rec.row.classList.toggle('is-off', Boolean(settingsState) && !rec.box.checked);
   }
+  function requireSettings(view) {
+    if (view.status === 'config_unreadable') {
+      settingsState = null;
+      for (const rec of rows.values()) {
+        if (rec.box) { rec.box.checked = false; rec.box.disabled = true; }
+        renderToggle(rec);
+      }
+      refreshStats();
+      retrySettings.hidden = false;
+      root.querySelector('[data-list-error]').textContent = view.message || '无法读取搜索设置，开关状态未知。';
+      throw new Error(root.querySelector('[data-list-error]').textContent);
+    }
+    return view;
+  }
   function applySettings(view) {
+    requireSettings(view);
     const stamp = value => JSON.stringify([value?.route, value?.timeout, value?.disabled_sources, value?.twitter_cookies_path]);
     if (settingsState && stamp(settingsState) !== stamp(view)) {
       // The credentials a row would test may have changed; never keep a stale verdict.
@@ -205,14 +220,16 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     for (const item of rows.values()) if (item.box) item.box.disabled = true;
     rec.error.textContent = '';
     try {
-      const view = await api.settingsView();
+      const view = requireSettings(await api.settingsView());
       if (disposed) return;
       const disabled = new Set(view.disabled_sources || []);
       for (const source of rec.entry.searchSources) {
         if (enabled) disabled.delete(source); else disabled.add(source);
       }
-      // timeout: null keeps the stored timeout untouched; a toggle never rewrites it.
-      const saved = await api.settingsSave({ route: view.route, timeout: null, disabled_sources: [...disabled], twitter_cookies_path: view.twitter_cookies_path ?? '' });
+      // Compare under the SQLite lock so another writer cannot lose a disabled source.
+      const saved = await api.settingsSave({
+        timeout: null, disabled_sources: [...disabled], expected_disabled_sources: view.disabled_sources,
+      });
       if (!disposed) applySettings(saved);
     } catch (error) {
       if (disposed) return;

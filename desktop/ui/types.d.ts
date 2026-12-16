@@ -287,25 +287,12 @@ reason: string, rows: Array<ScrapeMemoryRow>, };
 
 export type SearchOptions = { query: string, route: string, sources: Array<string>, timeout: number, };
 
-export type SettingsInput = { route: string, 
 /**
- * `None` keeps the stored `timeout` exactly as it is (including absent), so a caller that
- * did not edit the timeout can never rewrite it.
+ * Sparse settings patch. Omitted or null fields preserve the stored value (including absence).
+ * An empty Cookie path clears it. A ranking edit replaces the block with its known keys.
+ * Source toggles use expected_disabled_sources to reject concurrent list changes.
  */
-timeout: number | null, disabled_sources: Array<string>, routes: { [key in string]: RouteConfig } | null, twitter_cookies_path: string | null, 
-/**
- * `None` 表示本次保存不动该键；`Some(vec)` 才写入。
- */
-scrape_backends: Array<string> | null, 
-/**
- * `None` 表示本次保存整块 `ranking` 都不动；`Some` 时按块内已知键整块重写，
- * 不认识的同级键会在保存时丢弃。
- */
-ranking: RankingInput | null, 
-/**
- * `None` 表示本次保存不动 `max_results_per_site`。
- */
-max_results_per_site: number | null, };
+export type SettingsInput = { route: string | null, timeout: number | null, disabled_sources: Array<string> | null, expected_disabled_sources: Array<string> | null, routes: { [key in string]: RouteConfig } | null, twitter_cookies_path: string | null, scrape_backends: Array<string> | null, ranking: RankingInput | null, max_results_per_site: number | null, };
 
 export type SettingsView = { config_path: string | null, path_source: string, file_present: boolean, read_source: string, route: string, timeout: number, timeout_configured: boolean, 
 /**

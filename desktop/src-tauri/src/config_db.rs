@@ -38,18 +38,6 @@ pub(crate) fn path(variables: &BTreeMap<String, String>) -> Option<PathBuf> {
     }
     home_directory(variables).map(|home| home.join(".multi-search/config.sqlite"))
 }
-/// Whether the settings record exists. The desktop imports the user JSON config
-/// only before its first settings write, so an existing (even empty) row keeps
-/// later saves from re-reading the file.
-pub(crate) fn settings_record_exists(c: &Connection) -> Result<bool, String> {
-    c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM settings WHERE id=1)",
-        [],
-        |row| row.get::<_, i64>(0),
-    )
-    .map(|exists| exists != 0)
-    .map_err(|_| "无法读取配置数据库设置".to_string())
-}
 fn version(c: &Connection) -> Result<i64, String> {
     c.pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(|_| "配置数据库无法读取".into())

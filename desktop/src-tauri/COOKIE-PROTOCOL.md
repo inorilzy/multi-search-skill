@@ -18,7 +18,9 @@ Normalized cookie map (always written as `{name: value}` object to `~/.multi-sea
 
 All run in spawn_blocking and work on every platform. Status returns no values. `present` means `~/.multi-search/twitter-cookies.json` exists; `path` is that file; `configured_path` is the current `twitter_cookies_path` setting.
 
-Unconfirmed import/delete refuse before any file/DB access. Import requires an absolute regular (non-link) source file, reads at most limit+1 bytes, validates it, writes the map to `~/.multi-search/twitter-cookies.json` (atomic replace, 0600 on Unix), then sets `twitter_cookies_path` to that path in one IMMEDIATE settings transaction. Other settings fields are kept. The source file is never edited or deleted.
+Unconfirmed import/delete refuse before any file/DB access. Import requires an absolute regular (non-link) source file, reads at most limit+1 bytes and validates it. Status, import and delete use the same settings as the editor: the SQLite row if present (even an empty object), otherwise the user JSON or defaults. Unreadable JSON or inline credentials block import before changing the managed copy.
+
+An IMMEDIATE transaction stages only the path change, preserving the other settings. The file is atomically replaced (0600 on Unix) before committing SQLite. A file error rolls back the settings change; the two stores do not form a single crash-atomic transaction. The source file is never edited or deleted.
 
 Delete removes `~/.multi-search/twitter-cookies.json` and clears `twitter_cookies_path` only when it points at that file; a setting that names another file is left alone.
 

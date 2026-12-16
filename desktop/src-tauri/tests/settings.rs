@@ -49,9 +49,10 @@ impl Drop for Sandbox {
 }
 fn input(route: &str, timeout: u32, disabled: &[&str]) -> SettingsInput {
     SettingsInput {
-        route: route.into(),
+        route: Some(route.into()),
         timeout: Some(timeout),
-        disabled_sources: disabled.iter().map(|s| s.to_string()).collect(),
+        disabled_sources: Some(disabled.iter().map(|s| s.to_string()).collect()),
+        expected_disabled_sources: None,
         routes: None,
         twitter_cookies_path: None,
         scrape_backends: None,
@@ -180,6 +181,9 @@ fn twitter_is_path_only_and_env_never_overrides() {
         .contains_key("twitter_env_overrides"));
     assert_eq!(v.active_sources, vec!["twitter"]);
     fixture::save(&e, &input("social", 60, &[])).unwrap();
+    assert_eq!(s.object()["twitter_cookies_path"], "C:/cookies/saved.json");
+    i.twitter_cookies_path = Some(String::new());
+    fixture::save(&e, &i).unwrap();
     assert!(s.object().get("twitter_cookies_path").is_none());
 }
 #[test]
@@ -227,7 +231,7 @@ fn missing_database_shows_defaults_without_creating_it() {
     assert!(!s.db().exists());
 }
 #[test]
-fn old_user_dev_and_config_env_are_ignored_and_untouched() {
+fn first_read_previews_user_json_but_not_dev_or_cli_overrides() {
     let s = Sandbox::new("legacy");
     let dev = s.0.join("dev.json");
     std::fs::write(&dev, r#"{"type":"dev","timeout":7}"#).unwrap();
@@ -237,7 +241,9 @@ fn old_user_dev_and_config_env_are_ignored_and_untouched() {
     let e = s.env(&[("MULTI_SEARCH_CONFIG", old.to_string_lossy().into_owned())]);
     let before = std::fs::read(&old).unwrap();
     let v = fixture::view_with_dev(&e, &dev);
-    assert_eq!(v.route, "default");
+    assert_eq!(v.route, "social");
+    assert_eq!(v.timeout, 5);
+    assert_eq!(v.read_source, "cli_env");
     assert!(!serde_json::to_value(&v)
         .unwrap()
         .as_object()

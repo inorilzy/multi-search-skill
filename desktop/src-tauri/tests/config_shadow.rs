@@ -1,7 +1,7 @@
 //! Ticket 08: the desktop imports a parseable user JSON config once, on the first
 //! settings write, and never reads it again. All paths are disposable.
 use multi_search_desktop::{
-    settings_fixture::{self as fixture, SettingsInput},
+    cookie, settings_fixture::{self as fixture, SettingsInput},
     RuntimeEnvironment,
 };
 use std::{collections::BTreeMap, path::PathBuf};
@@ -61,9 +61,10 @@ impl Drop for Sandbox {
 
 fn input(route: &str, timeout: u32) -> SettingsInput {
     SettingsInput {
-        route: route.into(),
+        route: Some(route.into()),
         timeout: Some(timeout),
-        disabled_sources: vec![],
+        disabled_sources: Some(vec![]),
+        expected_disabled_sources: None,
         routes: None,
         twitter_cookies_path: None,
         scrape_backends: None,
@@ -162,17 +163,18 @@ fn an_empty_settings_row_still_blocks_a_second_import() {
 }
 
 #[test]
-fn unparseable_or_non_object_user_json_is_ignored() {
+fn unparseable_or_non_object_user_json_blocks_first_save() {
     for (index, body) in ["{ not json", "[]", "null", "7"].into_iter().enumerate() {
         let s = Sandbox::new(&format!("invalid-{index}"));
         s.seed_user_json(body);
-        let view = fixture::save(&s.env(&[]), &input("default", 60)).unwrap();
-
-        assert_eq!(view.status, "ok");
-        let object = s.object();
-        assert_eq!(object["type"], "default");
-        assert_eq!(object["timeout"], 60);
-        assert!(object.get("count").is_none());
+        let env = s.env(&[]);
+        assert_eq!(fixture::view(&env).status, "config_unreadable");
+        assert!(fixture::save(&env, &input("default", 60)).is_err());
+        assert!(fixture::save_debug_log(&env, true).is_err());
+        assert_eq!(std::fs::read_to_string(s.user_json()).unwrap(), body);
+        // An empty database is not a successful import. Repairing JSON must recover.
+        s.seed_user_json(r#"{"type":"dev"}"#);
+        assert_eq!(fixture::view(&env).route, "dev");
     }
 }
 
@@ -197,4 +199,127 @@ fn settings_view_reports_cli_env_as_the_read_source() {
     fixture::save(&environment, &input("default", 60)).unwrap();
     assert_eq!(fixture::view(&environment).read_source, "cli_env");
     assert_eq!(fixture::view(&s.env(&[])).read_source, "sqlite");
+}
+
+const POLICY: &str = r#"{
+    "type":"dev", "disabled_sources":["brave"], "counts":{"brave":3},
+    "ranking":{"mode":"rrf_model","model":"demo","base_url":"https://model.invalid/v1","model_weight":0.357},
+    "twitter_cookies_path":"/old/cookies.json", "future":{"keep":true}
+}"#;
+
+fn patch(data: serde_json::Value) -> SettingsInput {
+    serde_json::from_value(data).unwrap()
+}
+
+// Use the production CLI resolver, not a second Rust interpretation of route selection.
+// No search is started; even the model endpoint and Cookie are synthetic.
+fn cli_plan(s: &Sandbox, source: &str, disabled: &str, timeout: u32) {
+    let script = r#"
+import sys
+from multi_search_mcp.src.support.config import load_config, resolve_config_path_source
+from multi_search_mcp.src.search.resolve import SearchPlanRequest, resolve_search_plan, resolve_active_sources
+from multi_search_mcp.src.search.rerank import RerankPolicy
+assert resolve_config_path_source()[1] == sys.argv[1]
+config = load_config()
+plan = resolve_search_plan(SearchPlanRequest(), config)
+assert plan.route == 'dev' and plan.timeout == int(sys.argv[3])
+assert plan.disabled_sources == set(sys.argv[2].split(','))
+assert plan.effective_counts['brave'] == 3
+_, active = resolve_active_sources(plan.route, plan.sources, plan.disabled_sources, plan.route_sources)
+assert active == {'github_repos', 'stackoverflow', 'hackernews'} - plan.disabled_sources
+ranking = RerankPolicy.from_config(config)
+assert ranking.enabled and ranking.model == 'demo' and ranking.model_weight == 0.357
+"#;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = std::process::Command::new("python")
+        .args(["-B", "-c", script, source, disabled, &timeout.to_string()])
+        .env("PYTHONPATH", &root)
+        .env("HOME", &s.0)
+        .env("USERPROFILE", &s.0)
+        .env_remove("MULTI_SEARCH_CONFIG")
+        .env_remove("MULTI_SEARCH_CONFIG_DB")
+        .current_dir(&s.0)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn first_writes_preserve_the_real_cli_policy() {
+    for action in ["timeout", "cookie", "toggle"] {
+        let s = Sandbox::new(action);
+        s.seed_user_json(&format!("\u{feff}{POLICY}"));
+        let env = s.env(&[]);
+        let initial = fixture::view(&env);
+        assert_eq!(initial.read_source, "user");
+        assert_eq!(initial.route, "dev");
+        assert_eq!(initial.disabled_sources, ["brave"]);
+        assert_eq!(initial.ranking.model_weight, 0.357);
+        assert_eq!(cookie::status(&env).unwrap().configured_path.as_deref(), Some("/old/cookies.json"));
+        let no_edit = patch(serde_json::json!({"route":null,"disabled_sources":null,"timeout":null}));
+        assert_eq!(fixture::save(&env, &no_edit).unwrap().read_source, "user");
+        assert!(!s.db().exists(), "preview and no-op must not create SQLite");
+        cli_plan(&s, "user", "brave", 60);
+        let mut expected: serde_json::Value = serde_json::from_str(POLICY).unwrap();
+        match action {
+            "cookie" => {
+                let input = s.0.join("cookie.json");
+                std::fs::write(&input, r#"{"auth_token":"synthetic-token","ct0":"synthetic-ct0"}"#).unwrap();
+                let status = cookie::import(&env, &input, true).unwrap();
+                expected["twitter_cookies_path"] = status.path.unwrap().into();
+                cli_plan(&s, "sqlite", "brave", 60);
+            }
+            "timeout" => {
+                fixture::save(&env, &patch(serde_json::json!({"timeout":20}))).unwrap();
+                expected["timeout"] = 20.into();
+                cli_plan(&s, "sqlite", "brave", 20);
+            }
+            _ => {
+                let toggle = patch(serde_json::json!({
+                    "disabled_sources":["brave","hackernews"], "expected_disabled_sources":["brave"]
+                }));
+                fixture::save(&env, &toggle).unwrap();
+                expected["disabled_sources"] = serde_json::json!(["brave", "hackernews"]);
+                cli_plan(&s, "sqlite", "brave,hackernews", 60);
+                let stale = patch(serde_json::json!({"disabled_sources":[], "expected_disabled_sources":["brave"]}));
+                assert!(fixture::save(&env, &stale).is_err());
+            }
+        }
+        assert_eq!(s.object(), expected);
+    }
+}
+
+#[test]
+fn invalid_or_secret_json_never_creates_a_record_or_changes_the_managed_copy() {
+    for (n, body) in [
+        r#"{"partial":"sentinel""#,
+        r#"{"type":"missing"}"#,
+        r#"{"disabled_sources":"brave"}"#,
+        r#"{"BRAVE_API_KEY":"sentinel"}"#,
+        r#"{"brave":["sentinel"]}"#,
+        r#"{"exa_admin":"sentinel"}"#,
+        r#"{"twitter_cookies_path":"auth_token=sentinel; ct0=fake"}"#,
+        r#"{"ranking":{"api_key":"sentinel"}}"#,
+        r#"{"ranking":{"base_url":"https://u:sentinel@example.invalid"}}"#,
+        r#"{"twitter_cookies":{"auth_token":"sentinel","ct0":"ct"}}"#,
+    ].into_iter().enumerate() {
+        let s = Sandbox::new(&format!("invalid-cookie-{n}"));
+        let env = s.env(&[]);
+        s.seed_user_json(body);
+        let managed = s.0.join(".multi-search/twitter-cookies.json");
+        std::fs::write(&managed, "old").unwrap();
+        let input = s.0.join("cookie.json");
+        std::fs::write(&input, r#"{"auth_token":"synthetic","ct0":"synthetic"}"#).unwrap();
+        let view = fixture::view(&env);
+        assert_eq!(view.status, "config_unreadable");
+        assert!(!serde_json::to_string(&view).unwrap().contains("sentinel"));
+        let error = cookie::import(&env, &input, true).unwrap_err();
+        assert!(!error.contains("sentinel"));
+        assert!(cookie::delete(&env, true).is_err());
+        assert!(fixture::save(&env, &patch(serde_json::json!({"timeout":20}))).is_err());
+        assert_eq!(std::fs::read_to_string(managed).unwrap(), "old");
+        assert!(!String::from_utf8_lossy(&std::fs::read(s.db()).unwrap()).contains("sentinel"));
+        s.seed_user_json(POLICY);
+        assert_eq!(fixture::view(&env).read_source, "user");
+    }
 }

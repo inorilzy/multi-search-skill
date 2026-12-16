@@ -77,16 +77,8 @@ function view(overrides = {}) {
 }
 
 function savedView(input, overrides = {}) {
-  const selected = input.routes[input.route];
-  const timeout = input.timeout ?? 60;
-  return view({
-    ...input,
-    timeout,
-    routes: input.routes,
-    effective_timeout: selected.timeout ?? timeout,
-    active_sources: selected.sources.filter(source => !input.disabled_sources.includes(source)),
-    ...overrides,
-  });
+  const patch = Object.fromEntries(Object.entries(input).filter(([, value]) => value != null));
+  return view({ ...patch, ...overrides });
 }
 
 const row = (root, id) => [...root.querySelectorAll('[data-route-row]')].find(node => node.getAttribute('data-route-row') === id);
@@ -116,7 +108,7 @@ test('the CLI source list uses canonical underscore names', async () => {
   window.close();
 });
 
-test('saving submits the complete route draft and preserves global disabled sources', async () => {
+test('saving submits changed defaults only, not the route map or disabled list', async () => {
   const { window, root } = setup();
   let sent = null;
   await mountSettings(root, ({
@@ -131,9 +123,9 @@ test('saving submits the complete route draft and preserves global disabled sour
   await flush();
   assert.equal(sent.route, 'fast');
   assert.equal(sent.timeout, 30);
-  assert.deepEqual(sent.disabled_sources, ['exa']);
-  assert.deepEqual(sent.routes.fast, BUILTINS.fast);
-  assert.equal(sent.twitter_cookies_path, '');
+  assert.equal(sent.disabled_sources, null);
+  assert.equal(sent.routes, null);
+  assert.equal(sent.twitter_cookies_path, null);
   assert.equal(root.querySelector('[data-status="save"]').textContent, '已保存。');
   window.close();
 });
@@ -334,8 +326,8 @@ test('globally disabled route members are gray but remain selectable and are not
   root.querySelector('.route-editor [data-action="apply-route"]').click();
   root.querySelector('[data-settings-form]').dispatchEvent(new window.Event('submit', { cancelable: true }));
   await flush();
-  assert.ok(sent.routes.fast.sources.includes('exa'));
-  assert.ok(sent.disabled_sources.includes('exa'));
+  assert.equal(sent.routes, null, 'unchanged membership is not rewritten');
+  assert.equal(sent.disabled_sources, null);
   window.close();
 });
 
@@ -613,7 +605,7 @@ test('unknown disabled entries are explained and survive a save', async () => {
   assert.match(root.querySelector('[data-info="env"]').textContent, /无法识别的禁用项（retired_engine）/);
   root.querySelector('[data-settings-form]').dispatchEvent(new window.Event('submit', { cancelable: true }));
   await flush();
-  assert.deepEqual(sent.disabled_sources, ['exa'], 'only known names are sent; the backend keeps the rest');
+  assert.equal(sent.disabled_sources, null, 'keep every stored name including unknown entries');
   window.close();
 });
 
@@ -708,7 +700,7 @@ test('a card folds long member lists but still reports every source', async () =
   window.close();
 });
 
-test('ranking toggle is off by default and saving without touching it submits an rrf block', async () => {
+test('ranking toggle is off by default and an untouched block stays absent', async () => {
   const { window, root } = setup();
   let sent = null;
   await mountSettings(root, ({
@@ -720,7 +712,7 @@ test('ranking toggle is off by default and saving without touching it submits an
   assert.equal(root.querySelector('[data-ranking-advanced]').hidden, true);
   root.querySelector('[data-settings-form]').dispatchEvent(new window.Event('submit', { cancelable: true }));
   await flush();
-  assert.deepEqual(sent.ranking, { mode: 'rrf', base_url: '', model: '', candidate_limit: 50, batch_size: 20, rerank_timeout: 10, model_weight: 0.5 });
+  assert.equal(sent.ranking, null);
   window.close();
 });
 
@@ -1021,4 +1013,64 @@ test('ranking save failure surfaces a readable error instead of a false success'
   assert.match(root.querySelector('[data-info="error"]').textContent, /重排超时必须在 1 到 60 秒之间/);
   assert.notEqual(root.querySelector('[data-status="save"]').textContent, '已保存。');
   window.close();
+});
+
+test('timeout-only edit preserves first-import policy, including a non-slider weight', async () => {
+  const { window, root } = setup();
+  let sent;
+  const original = view({
+    read_source: 'user', route: 'dev', disabled_sources: ['brave'], twitter_cookies_path: '/old/path',
+    ranking: { ...RANKING_DEFAULTS, mode: 'rrf_model', model: 'group/jev', base_url: 'https://example.test/v1/', model_weight: 0.357 },
+  });
+  await mountSettings(root, {
+    settingsView: async () => original,
+    settingsSave: async input => { sent = input; return { ...original, timeout: input.timeout }; },
+  });
+  assert.match(root.querySelector('[data-info="env"]').textContent, /multi-search-config\.json/);
+  assert.equal(root.querySelector('[data-field="route"]').value, 'dev');
+  const timeout = root.querySelector('[data-field="timeout"]');
+  timeout.value = '20'; timeout.dispatchEvent(new window.Event('input'));
+  submit(window, root); await flush();
+  assert.deepEqual(Object.entries(sent).filter(([, v]) => v != null), [['timeout', 20]]);
+  const path = root.querySelector('[data-field="twitter"]');
+  path.value = ''; path.dispatchEvent(new window.Event('input'));
+  submit(window, root); await flush();
+  assert.equal(sent.twitter_cookies_path, '', 'explicit clear is distinct from null');
+});
+
+test('reverting while saving submits original values against the new receipt', async () => {
+  const { window, root } = setup();
+  let acknowledge;
+  const sent = [];
+  let persisted = view();
+  await mountSettings(root, {
+    settingsView: async () => persisted,
+    settingsSave: input => new Promise(resolve => {
+      sent.push(input);
+      acknowledge = () => {
+        persisted = savedView({ ...persisted, ...Object.fromEntries(Object.entries(input).filter(([, v]) => v != null)) });
+        resolve(persisted);
+      };
+    }),
+  });
+  function change(field, value) {
+    const node = root.querySelector('[data-field="' + field + '"]');
+    node.value = value;
+    node.dispatchEvent(new window.Event(field === 'route' ? 'change' : 'input'));
+  }
+  change('timeout', '20'); change('max-per-site', '5'); change('route', 'dev');
+  submit(window, root);
+  change('timeout', '60'); change('max-per-site', '3'); change('route', 'default');
+  acknowledge(); await flush();
+  assert.equal(persisted.timeout, 20);
+  assert.equal(root.querySelector('[data-field="timeout"]').value, '60');
+  assert.match(root.querySelector('[data-status="draft"]').textContent, /仍未保存/);
+  submit(window, root);
+  assert.equal(sent[1].timeout, 60);
+  assert.equal(sent[1].max_results_per_site, 3);
+  assert.equal(sent[1].route, 'default');
+  acknowledge(); await flush();
+  assert.equal(persisted.timeout, 60);
+  assert.equal(persisted.max_results_per_site, 3);
+  assert.equal(root.querySelector('[data-status="save"]').textContent, '已保存。');
 });

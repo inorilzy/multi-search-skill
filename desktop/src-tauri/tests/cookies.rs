@@ -29,7 +29,7 @@ impl Sandbox {
     fn set_settings(&self, body: &str) {
         // Create the schema and the record through the desktop, then replace the record.
         multi_search_desktop::settings_fixture::save(&self.env(), &multi_search_desktop::settings_fixture::SettingsInput {
-            route: "default".into(), timeout: None, disabled_sources: vec![], routes: None,
+            route: Some("default".into()), timeout: None, disabled_sources: Some(vec![]), expected_disabled_sources: None, routes: None,
             twitter_cookies_path: None, scrape_backends: None, ranking: None, max_results_per_site: None,
         }).unwrap();
         let c = rusqlite::Connection::open(self.db()).unwrap();
