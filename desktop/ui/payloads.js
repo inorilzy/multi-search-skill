@@ -140,7 +140,7 @@ export const schemas = {
   }),
   ScrapeMemoryView: schema({ available: 'b', path: 'sn', reason: 's', rows: 'ScrapeMemoryRow[]' }),
   SettingsInput: schema({
-    route: 's', timeout: 'nn', disabled_sources: 'sa', routes: 'RouteMapN',
+    route: 'sn', timeout: 'nn', disabled_sources: 'san', expected_disabled_sources: 'san', routes: 'RouteMapN',
     twitter_cookies_path: 'sn', scrape_backends: 'san', ranking: 'RankingInputN',
     max_results_per_site: 'nn',
   }),

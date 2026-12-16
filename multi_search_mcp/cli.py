@@ -189,10 +189,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--limit", type=_bounded_int(1, None), default=4_000,
         help="characters to return, at least 1; values above 8000 use 8000 (default 4000)",
     )
-    read_parser.add_argument(
-        "--no-state", action="store_true",
-        help="read without the shared content cache (clean test/debug runs)",
-    )
     _add_format_argument(read_parser)
     read_parser.set_defaults(handler=_handle_read)
 
@@ -611,7 +607,6 @@ def _handle_read(args: argparse.Namespace) -> dict[str, Any]:
             keyword=args.keyword,
             offset=args.offset,
             limit=args.limit,
-            use_state=not args.no_state,
         )
     )
 
@@ -909,13 +904,18 @@ def _render_search(payload: dict[str, Any], *, markdown: bool) -> str:
     bodies = format_scrapes(payload.get("scrapes") or [], max_chars=20_000)
     errors = payload.get("errors") or []
     ranking_line = f"ranking: {ranking_mode_label(payload)}"
-    failures = ""
-    if errors:
-        lines = ["", "## Errors" if markdown else "errors:"]
-        for error in errors:
-            query_label = f" ({error['query']})" if error.get("query") else ""
-            lines.append(f"- {error.get('source', '?')}{query_label}: {error.get('error', '')}")
-        failures = "\n".join(lines)
+    messages = []
+    for section, rows, field in (("Notices", payload.get("notices"), "notice"), ("Errors", errors, "error")):
+        if not rows:
+            continue
+        messages.append(f"## {section}" if markdown else f"{section.lower()}:")
+        for row in rows:
+            label = row.get("source") or row.get("source_id") or row.get("url") or "?"
+            if row.get("stage") == "fetch":
+                label = f"fetch {label}"
+            query_label = f" ({row['query']})" if row.get("query") else ""
+            messages.append(f"- {label}{query_label}: {row.get(field, '')}")
+    diagnostics = "\n" + "\n".join(messages) if messages else ""
     if markdown:
         lines = ["# Search", ""]
         lines.append(f"- query: {query}")
@@ -927,7 +927,7 @@ def _render_search(payload: dict[str, Any], *, markdown: bool) -> str:
         lines.append("")
         if not results:
             lines.append("_No results_")
-            return "\n".join(lines) + bodies + failures
+            return "\n".join(lines) + bodies + diagnostics
         for item in results:
             title = str(item.get("title") or item.get("url") or "")
             url = str(item.get("url") or "")
@@ -940,7 +940,7 @@ def _render_search(payload: dict[str, Any], *, markdown: bool) -> str:
                 lines.append(f"  {url}")
             if snippet:
                 lines.append(f"  {snippet}")
-        return "\n".join(lines) + bodies + failures
+        return "\n".join(lines) + bodies + diagnostics
 
     lines = [f"query: {query}"]
     if payload.get("outcome"):
@@ -950,7 +950,7 @@ def _render_search(payload: dict[str, Any], *, markdown: bool) -> str:
     lines.append(ranking_line)
     if not results:
         lines.append("results: none")
-        return "\n".join(lines) + bodies + failures
+        return "\n".join(lines) + bodies + diagnostics
     lines.append("results:")
     for item in results:
         title = str(item.get("title") or item.get("url") or "")
@@ -964,7 +964,7 @@ def _render_search(payload: dict[str, Any], *, markdown: bool) -> str:
             lines.append(f"  {url}")
         if snippet:
             lines.append(f"  {snippet}")
-    return "\n".join(lines) + bodies + failures
+    return "\n".join(lines) + bodies + diagnostics
 
 
 def _is_search_payload(payload: Any) -> bool:

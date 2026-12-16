@@ -1,4 +1,4 @@
-import { ROUTES, SEARCH_SOURCES } from './catalog.js';
+import { ROUTES, SEARCH_SOURCES, sourceLabel, isAllowedSource } from './catalog.js';
 import { normalizeError, showError } from './api.js';
 import { mountSearchFlow } from './search-flow.js';
 import { createHistory } from './search-history.js';
@@ -19,7 +19,7 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
     <section class="panel test-search"><div class="section-title"><h2>一次测试搜索</h2><span class="eyebrow">ON DEMAND / NO SERVICE</span></div>
       <form data-search-form><label>搜索词<input data-field="query" required maxlength="2000" placeholder="例如：Python SQLite 缓存"></label>
       <div class="search-history" data-history hidden><span class="search-history-label" id="search-history-label">最近搜索</span><ul data-history-list aria-labelledby="search-history-label"></ul><button type="button" class="search-history-clear" data-action="history-clear">清空</button></div>
-      <div class="search-options"><label>路由<select data-field="route">${routeOptions}</select></label><label>搜索源<select data-field="sources">${sourceOptions}</select></label><label>超时 / 秒<input data-field="timeout" type="number" min="1" max="90" value="15"></label></div>
+      <div class="search-options"><label>路由<select data-field="route">${routeOptions}</select></label><label>搜索源<select data-field="sources">${sourceOptions}</select></label><label>检索超时 / 秒<input data-field="timeout" required type="number" min="1" max="90" value="15"></label></div>
       <div class="run-controls"><button type="submit" data-action="search" class="primary" disabled>开始测试</button><button type="button" data-action="cancel" disabled>取消本次执行</button><strong data-status="execution" aria-live="polite">等待测试</strong></div></form>
       <p data-execution-error role="alert"></p><section data-flow class="search-flow" aria-label="搜索过程" hidden></section><div data-results class="search-results" tabindex="0" role="region" aria-label="搜索结果"><p class="search-results-empty">结果会显示在这里。</p></div></section>`;
   let appReady = false, activeId = null, timer = null, disposed = false, starting = false, cancelling = false, cancelIntent = false;
@@ -49,12 +49,44 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
   let historyStorage = storage;
   if (historyStorage === undefined) { try { historyStorage = root.ownerDocument.defaultView?.localStorage; } catch { historyStorage = null; } }
   const history = createHistory(historyStorage);
+  let pendingHistory = null;
   const field = name => root.querySelector(`[data-field="${name}"]`);
-  function selectValue(select, value) {
-    // A route or source that no longer exists falls back to the select's current value.
-    if ([...select.options].some(option => option.value === value)) select.value = value;
+  const routeField = field('route'), sourceField = field('sources'), timeoutField = field('timeout');
+  let routeView = null, timeoutOverridden = false, checkingHistory = false, replay = false;
+  let displayedHistory = [];
+  const hasSettings = typeof api.settingsView === 'function';
+  const selected = () => routeField.selectedIndex >= 0 && sourceField.selectedIndex >= 0;
+  function destinations(route, sources) {
+    if (!routeView || routeView.read_source === 'cli_env') return null;
+    const members = sources.length ? sources : routeView.routes[route]?.sources;
+    return members?.filter(name => !routeView.disabled_sources?.includes(name)) ?? null;
   }
+  function syncTimeout() {
+    if (timeoutOverridden || !routeView) return;
+    const id = routeField.value;
+    const seconds = routeView.effective_timeouts?.[id] ?? routeView.routes[id]?.timeout
+      ?? (id === routeView.route ? routeView.effective_timeout : null);
+    if (Number.isFinite(seconds)) timeoutField.value = String(seconds);
+  }
+  const editTimeout = () => { timeoutOverridden = timeoutField.value !== ''; };
+  timeoutField.addEventListener('input', editTimeout);
+  timeoutField.addEventListener('change', editTimeout);
+  function confirmDestinations(message) {
+    const names = sourceField.value ? [sourceField.value] : destinations(routeField.value, []);
+    const preview = names ? `当前搜索源：${names.map(sourceLabel).join('、') || '无可用来源'}。` : '无法核对当前分组，请明确选择搜索源。';
+    root.querySelector('[data-status="execution"]').textContent = '尚未发送';
+    setExecutionError(`${message}${preview}确认后点击“开始测试”。`);
+  }
+  function selectionChanged() {
+    if (replay && selected() && !starting && activeId === null) {
+      confirmDestinations('');
+      controls(false);
+    }
+  }
+  routeField.addEventListener('change', () => { syncTimeout(); selectionChanged(); });
+  sourceField.addEventListener('change', selectionChanged);
   function renderHistory(items = history.list()) {
+    displayedHistory = items;
     const box = root.querySelector('[data-history]');
     const list = root.querySelector('[data-history-list]');
     list.replaceChildren();
@@ -64,7 +96,7 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
       const run = root.ownerDocument.createElement('button');
       run.type = 'button'; run.className = 'search-history-run'; run.dataset.historyIndex = String(index);
       run.textContent = item.query;
-      const where = [item.route !== 'default' ? item.route : '', item.sources.join('、')].filter(Boolean).join(' · ');
+      const where = [item.route !== 'default' ? item.route : '', item.sources?.join('、')].filter(Boolean).join(' · ');
       if (where) { const tag = root.ownerDocument.createElement('small'); tag.textContent = where; run.append(tag); }
       run.title = `再搜一次：${item.query}${where ? `（${where}）` : ''}`;
       const remove = root.ownerDocument.createElement('button');
@@ -74,27 +106,75 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
       row.append(run, remove);
       list.append(row);
     });
-    for (const button of list.querySelectorAll('.search-history-run')) button.disabled = search.disabled;
+    for (const button of list.querySelectorAll('.search-history-run')) {
+      button.disabled = !appReady || activeId !== null || starting || cancelling || checkingHistory;
+    }
   }
   renderHistory();
-  root.querySelector('[data-history]').addEventListener('click', event => {
+  root.querySelector('[data-history]').addEventListener('click', async event => {
     const target = event.target.closest('button');
     if (!target) return;
-    if (target.dataset.action === 'history-clear') { renderHistory(history.clear()); return; }
+    if (target.dataset.action === 'history-clear') {
+      pendingHistory = null;
+      renderHistory(history.clear());
+      return;
+    }
     if (target.dataset.historyRemove !== undefined) { renderHistory(history.remove(Number(target.dataset.historyRemove))); return; }
-    const item = history.list()[Number(target.dataset.historyIndex)];
-    if (!item) return;
-    // One tap fills the form and starts the search; a running search keeps the form as it is.
-    if (activeId !== null || starting || cancelling || !appReady) return;
+    // Use the displayed row even if another window has reordered local storage.
+    const item = displayedHistory[Number(target.dataset.historyIndex)];
+    if (!item || activeId !== null || starting || cancelling || checkingHistory || !appReady) return;
+    replay = true;
     field('query').value = item.query;
-    selectValue(field('route'), item.route);
-    selectValue(field('sources'), item.sources.join(','));
-    if (item.timeout !== null) field('timeout').value = String(item.timeout);
+    if (hasSettings) {
+      // Settings may have changed while this page was open. No submit (even Enter)
+      // or input change may race the fresh snapshot.
+      checkingHistory = true;
+      controls(false);
+      await loadRoutes();
+      if (disposed) return;
+      checkingHistory = false;
+    }
+    const knownRoute = [...routeField.options].some(option => option.value === item.route);
+    const knownSource = item.sources && item.sources.length <= 1 && item.sources.every(name =>
+      [...sourceField.options].some(option => option.value === name && !option.disabled));
+    const current = knownRoute && knownSource ? destinations(item.route, item.sources) : null;
+    if (!current?.length || !current.every(isAllowedSource)) {
+      // A blank selector requires an explicit choice, including to reselect the
+      // previous default. Never leave an unrelated valid target ready for Enter.
+      const verified = routeView && routeView.read_source !== 'cli_env';
+      if (verified && knownRoute && !knownSource) routeField.value = item.route;
+      else routeField.selectedIndex = -1;
+      sourceField.selectedIndex = verified && knownSource && !item.sources.length ? 0 : -1;
+      timeoutOverridden = false;
+      syncTimeout();
+      root.querySelector('[data-status="execution"]').textContent = '尚未发送';
+      const reason = !verified ? '无法核对当前配置' : !knownRoute ? '原路由已不存在' : '原搜索源不可用';
+      const missing = [routeField.selectedIndex < 0 && '路由', sourceField.selectedIndex < 0 && '搜索源'].filter(Boolean);
+      setExecutionError(`${reason}，请重新选择${missing.join('和')}。`);
+      controls(false);
+      (routeField.selectedIndex < 0 ? routeField : sourceField).focus();
+      return;
+    }
+    routeField.value = item.route;
+    sourceField.value = item.sources.join(',');
+    timeoutOverridden = item.timeoutOverridden && item.timeout !== null;
+    if (timeoutOverridden) timeoutField.value = String(item.timeout);
+    else syncTimeout();
+    controls(false);
+    const previous = item.destinations ?? (item.sources.length ? item.sources : null);
+    if (!previous || previous.length !== current.length || current.some(name => !previous.includes(name))) {
+      confirmDestinations(previous ? '搜索源已变化。' : '历史记录未确认当时的搜索源。');
+      return;
+    }
     root.querySelector('[data-search-form]').requestSubmit();
   });
   function controls(running) {
-    search.disabled = running || !appReady || cancelling; cancel.disabled = !running || cancelling; root.querySelector('[data-action="refresh"]').disabled = running;
-    for (const button of root.querySelectorAll('.search-history-run')) button.disabled = search.disabled;
+    const locked = running || !appReady || cancelling || checkingHistory;
+    search.disabled = locked || !selected();
+    cancel.disabled = !running || cancelling;
+    root.querySelector('[data-action="refresh"]').disabled = running || checkingHistory;
+    for (const input of [routeField, sourceField, timeoutField, field('query')]) input.disabled = checkingHistory;
+    for (const button of root.querySelectorAll('.search-history-run')) button.disabled = locked;
   }
   function setExecutionError(message) { executionError.textContent = message; }
   const statusLabel = (labels, value) => labels[value] || `未知状态（${value ?? '无'}）`;
@@ -187,12 +267,24 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
     flow.update(Array.isArray(status.progress) ? status.progress : [], status.status === 'running');
     controls(status.status === 'running');
   }
+  function rememberTerminal(status) {
+    const entry = pendingHistory;
+    if (!entry || status.status === 'running') return;
+    pendingHistory = null;
+    // A route preview can be stale. Only the CLI's own terminal plan or an
+    // explicit user selection may attest to this history entry's destinations.
+    const reported = status.payload?.diagnostics?.active_sources;
+    const names = Array.isArray(reported) && reported.every(name => typeof name === 'string' && isAllowedSource(name));
+    const destinations = names ? [...new Set(reported)] : (entry.sources.length ? entry.sources : null);
+    renderHistory(history.add({ ...entry, destinations }));
+  }
   async function poll(id = activeId, run = ownerRun) {
     if (disposed || id === null || id !== activeId) return;
     const seq = pollSeq;
     try {
       const state = await api.poll(id);
       if (disposed || activeId !== id || seq !== pollSeq) return;
+      rememberTerminal(state);
       renderExecution(state);
       if (state.status === 'running') timer = setTimeout(() => void poll(id, run), pollInterval); else activeId = null;
     } catch (error) {
@@ -231,6 +323,7 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
       if (activeId !== id) return;
       activeId = null;
       finishRound(run);
+      rememberTerminal(state);
       renderExecution(state);
     } catch (error) {
       if (disposed || seq !== cancelSeq) return;
@@ -250,16 +343,24 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
     }
   }
   root.querySelector('[data-search-form]').addEventListener('submit', async event => {
-    event.preventDefault(); if (!appReady || activeId !== null || starting || cancelling) return;
+    event.preventDefault(); if (!appReady || activeId !== null || starting || cancelling || checkingHistory || !selected()) return;
+    const options = { query: field('query').value, route: routeField.value, sources: sourceField.value ? [sourceField.value] : [], timeout: Number(timeoutField.value) };
+    const targets = destinations(options.route, options.sources);
+    if (replay && !options.sources.length && !targets?.length) {
+      confirmDestinations('');
+      return;
+    }
+    // Pin reviewed history sources so the CLI cannot expand a different group after
+    // another process edits it. Store the group selection separately in history.
+    const request = replay && !options.sources.length ? { ...options, sources: targets } : options;
     const run = startRound();
+    pendingHistory = { ...options, timeoutOverridden };
     starting = true; cancelIntent = false; cancelUnconfirmed = false; controls(true); root.querySelector('[data-results]').textContent = ''; flow.reset();
     renderExecution({ status: 'running' });
     try {
-      const options = { query: field('query').value, route: field('route').value, sources: field('sources').value.split(',').filter(Boolean), timeout: Number(field('timeout').value) };
-      const id = await api.start(options);
+      const id = await api.start(request);
       if (disposed) { await Promise.resolve(api.cancel(id)).catch(() => {}); return; }
-      // Only a search the backend accepted is remembered; a page that already left renders nothing.
-      renderHistory(history.add(options));
+      replay = false;
       activeId = id;
       if (cancelIntent) {
         // The user already clicked cancel: cancel this execution before showing it as running.
@@ -272,6 +373,7 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
     } catch (error) {
       if (disposed) return;
       activeId = null;
+      pendingHistory = null;
       renderExecution({ status: 'failed', error: `${showError(executionError, error, '启动失败，请检查 CLI 与搜索参数后重试。').message}` });
     } finally { if (run === runSeq) { starting = false; cancelIntent = false; } }
   });
@@ -316,23 +418,26 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
   // configured routes when a snapshot is readable. A settings failure keeps the catalog defaults
   // instead of blocking a test search.
   async function loadRoutes() {
-    if (typeof api.settingsView !== 'function') return;
+    if (!hasSettings) return;
+    routeView = null;
     try {
       const view = await api.settingsView();
-      if (disposed || !view || !view.routes) return;
+      if (disposed || !view?.routes || view.status === 'config_unreadable') return;
       const entries = Object.entries(view.routes);
       if (!entries.length) return;
-      const select = root.querySelector('[data-field="route"]');
-      select.replaceChildren();
+      routeField.replaceChildren();
       for (const [id, route] of entries) {
         const option = root.ownerDocument.createElement('option');
         option.value = id;
         option.textContent = `${route.label} / ${id}`;
-        option.selected = id === view.route;
-        select.append(option);
+        routeField.append(option);
       }
-      const timeoutField = root.querySelector('[data-field="timeout"]');
-      if (Number.isFinite(view.effective_timeout)) timeoutField.value = String(view.effective_timeout);
+      routeField.value = view.route;
+      routeView = view;
+      for (const option of sourceField.options) {
+        option.disabled = !!view.disabled_sources?.includes(option.value);
+      }
+      if (!checkingHistory) syncTimeout();
     } catch { /* catalog defaults stay in place */ }
   }
   await loadRoutes();

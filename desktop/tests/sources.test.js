@@ -127,7 +127,7 @@ test('an enable toggle preserves route, timeout and the Twitter path it was not 
   const api = {
     credentialStatus: async () => absent,
     settingsView: async () => current,
-    settingsSave: async input => { sent = input; return settings({ ...input }); },
+    settingsSave: async input => { sent = input; return { ...current, disabled_sources: input.disabled_sources }; },
   };
   await mountSources(root, api);
   const toggle = root.querySelector('[data-toggle="brave"]');
@@ -135,10 +135,9 @@ test('an enable toggle preserves route, timeout and the Twitter path it was not 
   toggle.dispatchEvent(new window.Event('change'));
   await flush();
   assert.deepEqual(sent, {
-    route: 'dev',
     timeout: null,
     disabled_sources: ['exa', 'brave'],
-    twitter_cookies_path: 'C:/cookies.json',
+    expected_disabled_sources: ['exa'],
   }, 'the toggle must not clobber settings it did not touch; timeout null keeps the stored value');
   assert.equal(root.querySelector('[data-toggle="brave"]').checked, false);
   window.close();
@@ -206,7 +205,7 @@ test('queued source changes reread current settings and preserve both toggles', 
   await mountSources(root, {
     credentialStatus: async () => absent,
     settingsView: async () => { reads += 1; return { ...current, disabled_sources: [...current.disabled_sources] }; },
-    settingsSave: async input => { await flush(); current = settings({ ...input, timeout: input.timeout ?? current.timeout }); return current; },
+    settingsSave: async input => { await flush(); current = { ...current, disabled_sources: input.disabled_sources }; return current; },
   });
   current = settings({ route: 'dev', timeout: 22, twitter_cookies_path: 'new-cookie-path' });
   for (const source of ['exa', 'brave']) {
@@ -560,5 +559,26 @@ test('a quota older than a day says how old it is', async () => {
   assert.match(root.querySelector('[data-source-row="stackoverflow"] [data-provider-meter]').textContent, /4 天前/);
   assert.doesNotMatch(root.querySelector('[data-source-row="tavily"] [data-provider-meter]').textContent, /天前/);
   mounted.dispose();
+  window.close();
+});
+
+test('an unreadable configuration does not re-enable sources or hide credential status', async () => {
+  const { window, root } = setup();
+  const configured = { ...absent, effective_source: 'file', store: { state: 'present' } };
+  let valid = false;
+  await mountSources(root, {
+    settingsView: async () => valid ? settings({ disabled_sources: ['brave'] })
+      : settings({ status: 'config_unreadable', message: '用户配置无法读取' }),
+    credentialStatus: async source => source === 'brave' ? configured : absent,
+  });
+  assert.equal(root.querySelector('[data-stat="enabled"]').textContent, '—');
+  assert.equal(root.querySelector('[data-stat="configured"]').textContent, '1');
+  assert.ok([...root.querySelectorAll('[data-toggle]')].every(input => input.disabled));
+  assert.match(root.querySelector('[data-list-error]').textContent, /无法读取/);
+  valid = true;
+  root.querySelector('[data-action="retry-settings"]').click();
+  await flush();
+  assert.equal(root.querySelector('[data-toggle="brave"]').disabled, false);
+  assert.equal(root.querySelector('[data-toggle="brave"]').checked, false);
   window.close();
 });

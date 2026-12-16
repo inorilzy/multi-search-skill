@@ -29,7 +29,7 @@ jobs:
           from pathlib import Path
           version = tomllib.loads(Path('pyproject.toml').read_text())['project']['version']
           tag = os.environ['RELEASE_TAG']
-          if not re.fullmatch(r'v\d+\.\d+\.\d+', tag) or tag != f'v{version}':
+          if os.environ['GITHUB_REF_TYPE'] != 'tag' or not re.fullmatch(r'v\d+\.\d+\.\d+', tag) or tag != f'v{version}':
               raise SystemExit('Run this workflow on the matching version tag')
           PY
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
@@ -139,7 +139,18 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require completed regression jobs for this exact tag commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_release_tests.py
       - name: Publish the completed release
         env:
           GH_TOKEN: ${{ github.token }}

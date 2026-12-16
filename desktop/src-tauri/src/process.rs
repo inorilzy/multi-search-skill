@@ -267,6 +267,22 @@ fn reader(
         }
     })
 }
+// Linux may still have a freshly installed executable open for writing
+// (ETXTBSY). Only retry a definitive failure to exec, never a child that
+// already started, a non-zero exit or any other filesystem error.
+#[cfg(target_os = "linux")]
+fn retry_busy_executable<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for delay in [5, 15, 30] {
+        match spawn() {
+            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy => {
+                thread::sleep(Duration::from_millis(delay));
+            }
+            other => return other,
+        }
+    }
+    spawn()
+}
+
 impl OwnedProcess {
     /// Start the CLI with a cleared environment: only the non-secret base and the named
     /// `credentials` are passed (see [`child_variables`]).
@@ -294,6 +310,9 @@ impl OwnedProcess {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        #[cfg(target_os = "linux")]
+        let mut child = retry_busy_executable(|| command.spawn())?;
+        #[cfg(not(target_os = "linux"))]
         let mut child = command.spawn()?;
         #[cfg(windows)]
         let job = match OwnedJob::attach(&child) {
@@ -421,6 +440,24 @@ mod tests {
     use std::sync::Mutex;
     use crate::RuntimeEnvironment;
     use std::{collections::BTreeMap, path::PathBuf};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retries_only_pre_exec_text_file_busy_and_stops_after_a_short_budget() {
+        use super::retry_busy_executable;
+        use std::io::ErrorKind::{ExecutableFileBusy, PermissionDenied};
+        for (error, recover, expected) in [(ExecutableFileBusy, true, 2),
+                                          (ExecutableFileBusy, false, 4),
+                                          (PermissionDenied, true, 1)] {
+            let mut calls = 0;
+            let result = retry_busy_executable(|| {
+                calls += 1;
+                if recover && calls == 2 { Ok(()) } else { Err(error.into()) }
+            });
+            assert_eq!(calls, expected);
+            assert_eq!(result.is_ok(), expected == 2);
+        }
+    }
 
     fn environment(pairs: &[(&str, &str)]) -> RuntimeEnvironment {
         RuntimeEnvironment {

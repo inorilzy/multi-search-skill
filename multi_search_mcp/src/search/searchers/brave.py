@@ -1,6 +1,7 @@
 """Brave Search API."""
 import json
 import logging
+import math
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,8 +16,13 @@ from ...support.secrets import scrub_secrets
 # docs/brave/api-reference-web-search.md: q <= 600 chars and 75 words.
 BRAVE_QUERY_MAX_CHARS = 600
 BRAVE_QUERY_MAX_WORDS = 75
-# docs/brave/authentication.md, rate-limiting.md
-_BRAVE_HTTP_ERROR_KINDS = {401: "invalid", 403: "invalid", 429: "rate_limit"}
+# https://api-dashboard.search.brave.com/documentation/guides/authentication
+_BRAVE_HTTP_ERROR_KINDS = {401: "invalid", 403: "provider", 422: "provider", 429: "rate_limit"}
+_INVALID_CODES = {
+    (422, "SUBSCRIPTION_TOKEN_INVALID"), (403, "SUBSCRIPTION_TOKEN_INACTIVE"),
+    (403, "SUBSCRIPTION_TOKEN_DEACTIVATED"), (403, "API_KEY_EXPIRED"),
+}
+_SCOPE_CODES = {"API_KEY_NOT_GRANTED", "API_KEY_PLAN_INACTIVE"}
 
 logger = logging.getLogger(__name__)
 
@@ -37,35 +43,85 @@ def _header_value(headers, name: str):
     return None
 
 
-def _second_csv_number(value) -> int | None:
-    """Read the monthly value from a ``<per-second>, <monthly>`` header."""
-    if not isinstance(value, str):
-        return None
-    parts = value.split(",")
-    if len(parts) < 2:
-        return None
-    try:
-        return int(float(parts[1].strip()))
-    except (TypeError, ValueError):
-        return None
-
-
-def _first_csv_number(value) -> int | None:
-    """Read the per-second value from a ``<per-second>, <monthly>`` header."""
+def _window_value(headers, field: str, index: int) -> int | None:
+    """Per-second, monthly, then optional organization per-second values."""
+    value = _header_value(headers, f"X-RateLimit-{field}")
     if not isinstance(value, str):
         return None
     try:
-        return int(float(value.split(",")[0].strip()))
-    except (TypeError, ValueError):
+        number = float(value.split(",")[index])
+        return math.ceil(number) if number >= 0 and math.isfinite(number) else None
+    except (IndexError, ValueError):
         return None
+
+
+def _monthly_wait(headers) -> int:
+    reset = _window_value(headers, "Reset", 1)
+    if reset and reset <= 31 * 86400:
+        return reset
+    # Missing, malformed or implausible hints must not send us back to the
+    # per-second reset for a monthly quota.
+    now = datetime.now(timezone.utc)
+    next_month = (now.replace(day=28) + timedelta(days=4)).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0,
+    )
+    return math.ceil((next_month - now).total_seconds())
+
+
+def _brave_error_row(exc: urllib.error.HTTPError, api_key: str) -> dict:
+    """Use the error code first; older 429s may have only window headers.
+
+    https://api-dashboard.search.brave.com/documentation/guides/rate-limiting
+    """
+    headers = exc.headers
+    code = ""
+
+    def refine(status, data, _detail):
+        nonlocal code
+        if isinstance(data, dict):
+            error = data.get("error")
+            value = error.get("code") if isinstance(error, dict) else data.get("code", error)
+            code = value.strip().upper() if isinstance(value, str) else ""
+        if (status, code) in _INVALID_CODES:
+            return "invalid"
+        if status == 402 and code in {"CREDIT_EXHAUSTED", "USAGE_LIMIT_EXCEEDED"}:
+            return "quota_exhausted"
+        if status == 429:
+            # A monthly limit of zero means *unlimited*, even with zero remaining.
+            limit = _window_value(headers, "Limit", 1)
+            remaining = _window_value(headers, "Remaining", 1)
+            # On partial legacy headers, infer a monthly refusal only if the
+            # per-second windows still have capacity.
+            capped = bool(limit)
+            if limit is None and remaining == 0:
+                capped = (_window_value(headers, "Remaining", 0) or 0) > 0 and (
+                    _window_value(headers, "Remaining", 2) != 0
+                )
+            if code == "QUOTA_LIMITED" or (code != "RATE_LIMITED" and capped and remaining == 0):
+                return "quota_exhausted"
+        return None
+
+    row = http_error_row("brave", exc, secret=api_key, kinds=_BRAVE_HTTP_ERROR_KINDS, refine=refine)
+    if exc.code == 403 and code in _SCOPE_CODES:
+        # Another key may have this grant. Do not strike a valid credential.
+        row["retryable"] = True
+    elif row["kind"] == "quota_exhausted" and code != "CREDIT_EXHAUSTED":
+        row["retry_after"] = _monthly_wait(headers)
+    elif row["kind"] == "rate_limit" and "retry_after" not in row:
+        wait = _window_value(headers, "Reset", 0)
+        if _window_value(headers, "Remaining", 2) == 0:
+            wait = max(wait or 0, _window_value(headers, "Reset", 2) or 0)
+        if wait is not None or code == "RATE_LIMITED":
+            row["retry_after"] = max(1, wait or 0)
+    return row
 
 
 def _record_brave_quota(api_key: str, headers) -> None:
     """Persist the monthly quota advertised by a successful response."""
     try:
-        remaining = _second_csv_number(_header_value(headers, "X-RateLimit-Remaining"))
-        limit = _second_csv_number(_header_value(headers, "X-RateLimit-Limit"))
-        reset = _second_csv_number(_header_value(headers, "X-RateLimit-Reset"))
+        remaining = _window_value(headers, "Remaining", 1)
+        limit = _window_value(headers, "Limit", 1)
+        reset = _window_value(headers, "Reset", 1)
         if remaining is None or limit is None:
             return
         resets_at = None
@@ -77,7 +133,7 @@ def _record_brave_quota(api_key: str, headers) -> None:
             # This search is counted only after it returns, so add it here.
             from ...plugins.builtin.brave import credit_fields
 
-            per_second = _first_csv_number(_header_value(headers, "X-RateLimit-Limit"))
+            per_second = _window_value(headers, "Limit", 0)
             fields = credit_fields(per_second, resets_at, extra_calls=1)
         else:
             fields = {"remaining": remaining, "limit": limit, "unit": "requests", "period": "month"}
@@ -124,15 +180,7 @@ def search_brave(
             data = json.loads(raw)
             response_headers = resp.headers
     except urllib.error.HTTPError as e:
-        row = http_error_row("brave", e, secret=api_key, kinds=_BRAVE_HTTP_ERROR_KINDS)
-        reset = (e.headers.get("X-RateLimit-Reset") or "") if e.headers is not None else ""
-        if "retry_after" not in row and reset:
-            # Comma-separated per-window resets in seconds; the first is the 1s window.
-            try:
-                row["retry_after"] = max(0, int(float(reset.split(",")[0])))
-            except ValueError:
-                pass
-        return notes + [row]
+        return notes + [_brave_error_row(e, api_key)]
     except Exception as e:
         return notes + [{"source": "brave", "error": scrub_secrets(e, api_key)}]
 

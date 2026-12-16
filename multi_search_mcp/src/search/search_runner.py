@@ -25,6 +25,8 @@ from ..state.keys import key_pool
 from ..support.models import ANSWER_SOURCES, as_dicts, empty_result_row, is_empty_result
 from ..support.secrets import scrub_secrets
 from .candidate import canonicalize_url
+from .provider_status import unavailable_keys
+from .result_rows import checked_rows, site_host
 
 
 _SOURCE_PLUGIN_IDS = {
@@ -327,8 +329,8 @@ def run_keyed_source(
     provider = provider or source
     candidates = manager.candidates(provider, key_value)
     if not candidates:
-        if key_value and not key_required:
-            return [{"source": source, "error": "no usable API keys"}]
+        if key_value:
+            return unavailable_keys(source, provider, key_value, manager)
         return missing(source, "missing API key")
     last_results: list[dict] = []
     partial_rows: list[dict] = []
@@ -344,6 +346,8 @@ def run_keyed_source(
             # attempts instead of all retrying the head of the list.
             candidate = manager.reserve(provider, remaining_candidates)
             if candidate is None:
+                if not last_results:
+                    return unavailable_keys(source, provider, key_value, manager)
                 break
             remaining_candidates.remove(candidate)
         else:
@@ -400,7 +404,7 @@ def _log_provider_results(
         by_source.setdefault(source, []).append(row)
     for source, rows in by_source.items():
         errors = [row for row in rows if row.get("error")]
-        hits = [row for row in rows if row.get("url") and not row.get("error")]
+        hits = [row for row in rows if row.get("url") and not row.get("error") and row.get("source") not in ANSWER_SOURCES]
         debug_log.event(
             "provider_result",
             query=query,
@@ -431,7 +435,7 @@ def _row_stats(rows) -> dict:
         return {"status": "error", "hit_count": 0, "error_count": 1}
     dicts = as_dicts(rows)
     errors = [row for row in dicts if row.get("error")]
-    hits = sum(1 for row in dicts if row.get("url") and not row.get("error"))
+    hits = sum(1 for row in dicts if row.get("url") and not row.get("error") and row.get("source") not in ANSWER_SOURCES)
     status = "error" if errors and not hits else "partial" if errors else "ok" if hits else "empty"
     stats = {"status": status, "hit_count": hits, "error_count": len(errors)}
     if errors:
@@ -484,6 +488,7 @@ class SearchRunner:
     ) -> list[dict]:
         results: list[dict] = []
         jobs: list[tuple[str, Callable[[], list]]] = []
+        site = site_host(query)
         source_names = self.route_resolver(self.config.route)
         timeout_seconds = max(0, self.config.timeout if self.config.timeout is not None else 60)
         source_deadline = time.monotonic() + timeout_seconds
@@ -501,7 +506,7 @@ class SearchRunner:
                 previous_attempt_rows = partial_results.get(spec.public_name, [])
 
             def publish_partial(rows: list) -> None:
-                snapshot = _attach_provider_ranks(rows)
+                snapshot = _attach_provider_ranks(checked_rows(spec.public_name, rows, site))
                 with partial_lock:
                     if time.monotonic() < source_deadline:
                         # Each call publishes a complete snapshot. Merge only
@@ -520,7 +525,7 @@ class SearchRunner:
             attempt_started = time.monotonic()
             try:
                 called_sources.add(spec.public_name)
-                rows = spec.call(query, self.config, ctx, api_key)
+                rows = checked_rows(spec.public_name, spec.call(query, self.config, ctx, api_key) or [], site)
             except Exception as exc:
                 debug_log.event(
                     "provider_attempt", query=query, source=spec.public_name,

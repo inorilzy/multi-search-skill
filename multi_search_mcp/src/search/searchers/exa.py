@@ -6,6 +6,7 @@ import urllib.request
 from ...support.http import read_limited, urlopen_retry
 from ...support.http_errors import http_error_row
 from ...support.secrets import scrub_secrets
+from ..notices import notice_row
 
 # docs/exa/error-codes.md: 401 bad key, 402 credits exhausted, 403 feature or
 # policy refusal (the key itself is fine), 429 over the QPS limit.
@@ -53,12 +54,18 @@ def search_exa(
         return [{"source": "exa", "error": scrub_secrets(e, api_key)}]
     items = []
     for r in data.get("results", []):
-        text = (r.get("text") or "").strip()
+        if not isinstance(r, dict):
+            # Let the shared row validator count this along with missing URLs.
+            items.append({"source": "exa", "url": ""})
+            continue
+        text = r["text"].strip() if isinstance(r.get("text"), str) else ""
         highlights = r.get("highlights") or []
         if isinstance(highlights, str):
             highlights_text = highlights
-        else:
+        elif isinstance(highlights, list):
             highlights_text = "\n\n".join(str(item) for item in highlights if item)
+        else:
+            highlights_text = ""
         description = (text or highlights_text).strip()
         result = {
             "source": "exa",
@@ -78,4 +85,13 @@ def search_exa(
         else:
             result["content_kind"] = "metadata"
         items.append(result)
+    # Exa notices describe result coverage (including relaxed query operators).
+    # Developer-only warnings and arbitrary details are not part of the results.
+    for notice in data.get("notices") or []:
+        if not isinstance(notice, dict):
+            continue
+        parts = [notice.get("code"), notice.get("message")]
+        message = ": ".join(value.strip() for value in parts if isinstance(value, str) and value.strip())
+        if message:
+            items.append(notice_row("exa", scrub_secrets(message, api_key)))
     return items

@@ -11,7 +11,7 @@
 
 ## CLI / Skill 入口
 
-当前版本为 **0.4.1**（已发布），包版本标识与桌面版一致。CLI 不需要 MCP 配置、客户端或常驻服务。在仓库根目录运行：
+最近发布版为 **0.4.3**；源码改动以当前检出分支为准，CLI 与桌面版共用版本号。CLI 不需要 MCP 配置、客户端或常驻服务。在仓库根目录运行：
 
 ```powershell
 uv run --locked multi-search --help
@@ -107,7 +107,7 @@ npm --prefix desktop run typecheck
 ```powershell
 git clone https://github.com/inorilzy/multi-search-skill.git
 cd multi-search-skill
-multi-search --help
+uv run --locked multi-search --help
 ```
 
 Python 包依赖由 `pyproject.toml` 管理（包含 PyPI `xkit-py==3.0.1`，随项目自动安装，无需私有仓库权限），不包含 MCP。CLI bundle 的锁定依赖（含 `xkit-py==3.0.1` 及其传递依赖哈希）在 `scripts/cli-bundle-requirements.txt`。
@@ -290,7 +290,7 @@ python -m multi_search_mcp.src.state.mark_exhausted <jina-key>
 
 | 服务商 | 插件 id | 余额支持 | 来源与说明 |
 |---|---|---|---|
-| Brave Search | `brave` | 支持 | 登录控制台后读取 Search 套餐的本月真实费用和请求数；登录不可用时退回搜索响应记录，免费额度明确标注「本机估算」。 |
+| Brave Search | `brave` | 支持 | 登录控制台后读取 Search 套餐的本月真实费用和请求数；登录不可用时退回搜索响应记录，免费额度明确标注「本机估算」。估算按 UTC 自然月累计成功搜索；升级前仅有本地日期的旧记录只能近似换算。 |
 | Parallel | `parallel` | 支持 | Account API 的账户美元余额；需先用 `login parallel --method oauth` 设备码登录（`parallel_account`），`will_invoice=true` 时注明后付费。 |
 | 百度千帆 | `baidu` | 不支持 | 搜索 Key 无余额接口，免费额度无查询接口，现金余额需 AK/SK。 |
 | Tavily | `tavily` | 支持 | Key 级与账户级 credits；桌面端以共享账户余额展示，Key 上仅保留独立限制与用量；接口限 10 次/10 分钟，缓存 600 秒。 |
@@ -316,7 +316,7 @@ python -m multi_search_mcp.src.state.mark_exhausted <jina-key>
 - 桌面端「05 用量」一列一行一家服务商：收起只显示合计进度条与百分比、「N 个账号 · M 个 Key」和一句提醒；展开后按「账号 → Key」两级列出进度条，再加走势、配速与本机调用。
 - CLI 不加 `--refresh` 只读本机数据，不发任何网络请求；加 `--refresh` 先按 `balance` 的规则（含各插件缓存时长）查询一次余额并写入历史。桌面应用运行时会在启动后自动更新已配置服务商的余额，此后每 10 分钟更新一次；无需停留在用量页。休眠恢复后若已过期会补刷一次，请求串行执行、失败后等下一周期，不密集重试。用量页显示自动刷新间隔和最近更新时间，保留手动刷新。退出应用后停止定时刷新；额度刷新只使用已保存的凭据，不打开 Chrome、不触发调试授权，搜索流程也不触发余额查询。
 - 本机调用次数是「本机统计」，只统计本机实际发出的调用，不等于服务商侧的计费次数（服务商内部重试、一次请求扣多个积分等都不计入）。`--no-state` 的搜索不写统计；写入失败不影响搜索结果和退出码。
-- 用量库位于 `~/.multi-search/usage.sqlite`（Unix 上 0600），只存本机数据；余额历史与本机调用统计都保留 30 天，过期行在每次写入时顺带删除。库不可读时历史与调用为空并给出 `usage_error`，命令仍退出 0。
+- 用量库位于 `~/.multi-search/usage.sqlite`（Unix 上 0600），只存本机数据；余额历史与每日调用统计保留 30 天（Brave 的 UTC 当月总数单独保留至换月），过期行在每次写入时顺带删除。库不可读时历史与调用为空并给出 `usage_error`，命令仍退出 0。
 
 ### 登录与退出
 
@@ -371,10 +371,10 @@ flowchart LR
 术语固定如下：
 
 - **Service 服务层**：`multi_search_mcp/src/service.py` 是对外 facade；实现按职责拆在 `search/candidates.py`（候选搜索）、`search_web.py`（搜索+抓取编排）、`scrape/fetch.py`（抓取）、`read.py`（缓存读取）、`multi_search.py`（兼容展示）、`diagnostics.py`（诊断）、`state/runtime.py`（配置、凭据与 Cookie 模式的运行时装配）等模块，CLI 只做参数适配。
-- **Candidate normalization / RRF**：`multi_search_mcp/src/search/candidate.py`，保守归一化 URL，先在每个 query 内融合 provider 排名；有 `expand` 时再融合 query 排名。固定 `k=40`、无中间窗口；分数相同按 canonical URL 排序。归一化时路径中连续的 `/` 合并为一个、去掉路径末尾的 `/`，并去掉追踪和仅用于显示的参数（`utm_*`、`fbclid`、`highlight`、`featured_on` 等），未知业务参数保留。取前 15 条时每个网站（去掉 `www.` 的主机名）最多 `max_results_per_site` 条（默认 3，可设 1–15，15 即不限；桌面端「05 搜索设置 → 默认路由与全局超时」可改），超出的页面排到其他网站之后，其他网站候选不够时才补回。`ranking.mode="rrf_model"` 时融合先扩展到 `candidate_limit` 条供模型重排，重排或回退后再按同样的网站上限截取前 15 条。
+- **Candidate normalization / RRF**：`multi_search_mcp/src/search/candidate.py`，保守归一化 URL，先在每个 query 内融合 provider 排名；有 `expand` 时再融合 query 排名。固定 `k=40`、无中间窗口；分数相同按 canonical URL 排序。路径保留有语义的斜杠差异，查询参数仅去除已知追踪和展示字段（`utm_*`、`fbclid`、`highlight`、`featured_on` 等），保留可能选择版本或资源的 `ref`、`source` 等参数。取前 15 条时每个网站（去掉 `www.` 的主机名）最多 `max_results_per_site` 条（默认 3，可设 1–15，15 即不限；桌面端「05 搜索设置 → 默认路由与全局超时」可改），超出的页面排到其他网站之后，其他网站候选不够时才补回。`ranking.mode="rrf_model"` 时融合先扩展到 `candidate_limit` 条供模型重排，重排或回退后再按同样的网站上限截取前 15 条。
 - **SourceRegistry / ContentStore**：短期 SQLite 状态。前者把本次响应的 `source_id` 映射到 URL；后者按 TTL、单条/总容量限制保存正文并以内容哈希去重。provider 的 retention policy 可禁止保存结果、摘要或正文。
 
-同 canonical URL、相同来源集合、显式后端顺序及凭据上下文的有效抓取正文可跨响应复用，每次响应仍生成独立 `source_id`。关联新 ID 不延长原正文 TTL；来源策略更严格时服从当前限制。不同来源上下文（包括 direct 与搜索来源）、provider 预取正文及旧的无复用元数据缓存不跨 ID 混用。凭据上下文只存 SHA-256 摘要；旧缓存仍可按原 ID 读取。SQLite 首次运行自动兼容增加 URL/scope 字段与索引。
+搜索去重和正文复用采用不同身份。只有原始目标 URL、来源集合、适用抓取通道及凭据上下文一致的有效正文，才可跨响应复用，每次响应仍生成独立 `source_id`。关联新 ID 不延长原正文 TTL；来源策略更严格时服从当前限制。不同来源上下文（包括 direct 与搜索来源）、provider 预取正文及旧的无复用元数据缓存不跨 ID 混用。不会向缓存写入明文凭据；文件型 X 会话或可能轮换的多把 Key 等无法可靠绑定身份时，不跨 ID 自动复用。旧缓存仍可按原 ID 在有效期内读取。SQLite 首次运行自动兼容增加 URL/scope 字段与索引。
 - **Searcher 搜索器**：`multi_search_mcp/src/search/searchers/*`，只负责 query -> `SearchResult`/dict，输出 title、url、description、source、score、raw metadata。
 - **SearchRunner 搜索调度器**：`multi_search_mcp/src/search/search_runner.py`，负责 route、并发、timeout、SQLite key state 和 source status。
 - **统一排序与抓取**：两个公共搜索入口共用 RRF 结果；`run_ranked_fetch_stage` 获取最终列表正文，按输入顺序回填。正文长度、抓取成功与否和 stars 不再改变排名；`support/dedup.py` 中的旧排序辅助函数不参与公共搜索排序。
@@ -449,11 +449,11 @@ search_web({ "query": "rust async runtime", "sources": ["brave", "exa"] })
 search_web({ "query": "python", "sources": ["sov2ex"] })
 ```
 
-CLI 使用相同 Core：`multi-search search [选项] -- '<query>'`（选项写在前、查询写在 `--` 之后，避免以 `-` 开头的查询被当作选项）、`multi-search fetch <source_id> --full-content`、`multi-search read <source_id>`；`--format json|human|markdown`，默认稳定 JSON。另有 `sources`（源/路由/别名/env 目录，`--key-status` / `--scraper-stats` 可附带状态）、`doctor`、`keys status`、`keys reset`，站点抓取记忆的 `site stats [site]`、`site set-preference <site> <scraper> [--priority N] [--note TEXT]`、`site reset [site]`，列出当前路由的 `routes`，查看服务商余额的 `balance [--provider ID]... [--format json|text] [--refresh]`，按账号管理凭据的 `accounts list|add|rename|remove|move-key`，以及登录/退出服务商的 `login <provider> [--method api] [--credential ENTRY] [--account ID]`、`logout <provider> [--credential ENTRY]`（api 方式从 stdin 读取 Key，不经过 argv；Exa 管理 Key 用 `--credential exa_admin`，`--account` 把新 Key 挂到指定账号），查看 X 会话状态的 `session status twitter [--verify] [--format json|text]`；`logs serve` 在本机网页里查看每次搜索的详细记录，`logs list` 列出记录。`search --no-fetch` 只返回融合排序的候选，不抓正文、不写正文缓存；`--no-state` 跳过 SQLite key 轮换、正文缓存与站点记忆。`search --rerank [--rerank-base-url URL] [--rerank-model MODEL]` 对本次请求启用模型重排（ranking 覆盖，默认仍纯 RRF；未给的端点取配置里的值），用法与回退语义见「配置和参数 → 可选模型重排」。
+CLI 使用相同 Core：`multi-search search [选项] -- '<query>'`（选项写在前、查询写在 `--` 之后，避免以 `-` 开头的查询被当作选项）、`multi-search fetch <source_id> --full-content`、`multi-search read <source_id>`；`--format json|human|markdown`，默认稳定 JSON。另有 `sources`（源/路由/别名/env 目录，`--key-status` / `--scraper-stats` 可附带状态）、`doctor`、`keys status`、`keys reset`，站点抓取记忆的 `site stats [site]`、`site set-preference <site> <scraper> [--priority N] [--note TEXT]`、`site reset [site]`，列出当前路由的 `routes`，查看服务商余额的 `balance [--provider ID]... [--format json|text] [--refresh]`，按账号管理凭据的 `accounts list|add|rename|remove|move-key`，以及登录/退出服务商的 `login <provider> [--method api] [--credential ENTRY] [--account ID]`、`logout <provider> [--credential ENTRY]`（api 方式从 stdin 读取 Key，不经过 argv；Exa 管理 Key 用 `--credential exa_admin`，`--account` 把新 Key 挂到指定账号），查看 X 会话状态的 `session status twitter [--verify] [--format json|text]`；`logs serve` 在本机网页里查看每次搜索的详细记录，`logs list` 列出记录。`search --no-fetch` 只返回融合排序的候选，不抓正文、不写正文缓存；`--no-state` 只用于 search / fetch，跳过 SQLite key 轮换、正文缓存与站点记忆；read 专门读取本地缓存，须先保存正文。`search --rerank [--rerank-base-url URL] [--rerank-model MODEL]` 对本次请求启用模型重排（ranking 覆盖，默认仍纯 RRF；未给的端点取配置里的值），用法与回退语义见「配置和参数 → 可选模型重排」。
 
 ## 配置和参数
 
-非敏感默认值按 `MULTI_SEARCH_CONFIG`（JSON）→ `config.sqlite` 的 settings 记录（桌面端写入，存在即权威）→ `~/.multi-search/multi-search-config.json` → 仓库开发态的 [multi-search-config.json](multi-search-config.json) 解析，CLI 显式参数优先级更高。桌面端首次写入 settings 记录时，会把可解析的 `~/.multi-search/multi-search-config.json` 作为底稿、再合并本次编辑，此后不再读取该 JSON，桌面端没有编辑入口的高级项（计数、查询融合、expand、SerpAPI 引擎等）因此不会静默失效；`doctor` 在 `config.sqlite` 生效且该 JSON 同时存在时（`config_shadowed`）给出遮蔽告警；桌面端检测到 `MULTI_SEARCH_CONFIG` 时提示 CLI 正在使用环境变量指定的配置。
+非敏感默认值按 `MULTI_SEARCH_CONFIG`（JSON）→ `config.sqlite` 的 settings 记录（桌面端写入，存在即权威）→ `~/.multi-search/multi-search-config.json` → 仓库开发态的 [multi-search-config.json](multi-search-config.json) 解析，CLI 显式参数优先级更高。桌面端首次保存设置、开关来源或导入 Cookie 时，会把可解析的 `~/.multi-search/multi-search-config.json` 作为底稿、再合并本次编辑（无效或含凭据的底稿会阻止写入），此后不再读取该 JSON，桌面端没有编辑入口的高级项（计数、查询融合、expand、SerpAPI 引擎等）因此不会静默失效；`doctor` 在 `config.sqlite` 生效且该 JSON 同时存在时（`config_shadowed`）给出遮蔽告警；桌面端检测到 `MULTI_SEARCH_CONFIG` 时提示 CLI 正在使用环境变量指定的配置。
 
 路由组：settings 中的完整 `routes` 映射存在时以它为准（每组 `label`、`sources`、可选 `timeout` 1–90 秒；标识为 1–64 位小写字母、数字、`_` 或 `-`，`web` 保留为 `default` 的别名），缺省时提供内置五组。`type` 指定默认组，必须是已存在的组。超时优先级为命令 `--timeout` > 组超时 > 全局 `timeout` > 内置 route 行为。字段细节见 [CLI 指南](skills/multi-search/references/cli.md)。
 
@@ -495,6 +495,10 @@ JSON 配置支持 `disabled_sources`（默认为 `[]`）用来全局关闭某些
 
 上游的 `text`、`raw_content`、JSON 等由各适配器解析，共享入口校验并归一化；非法或空正文明确报错。`search_web` 在抓取结果上附加 `source_id`。`fetch_source` 和 `read_source` 保留各自现有的单页、缓存读取协议。
 
+### 站点范围与结果完整性
+
+每个查询独立处理。单个明确的正向 site:域名 约束会在融合、抓取前过滤域外候选，允许子域；扩展词也要自行包含该约束。这不限制网页重定向，也不保证网页内容。包含 OR、NOT、括号、多个或负向站点、路径、通配符或引号内的表达式仍按各搜索源语义处理。关注 notices：Exa 放宽精确短语或域名等条件、跳过不规范链接等不会被算作鉴权故障。搜索成功但没有网页、抓取失败和所有搜索源失败是不同结果。
+
 ### 可选模型重排（默认关闭）
 
 排序默认是纯两级 RRF（`k=40`），最终取前 15 条，不调用任何模型。配置块 `ranking` 可以把 RRF 之后、正文抓取之前的这一段换成模型重排：RRF 先融合出最多 `candidate_limit` 条候选，模型给每条打 `relevance_score`（[0,1]）。随后模型分和 RRF 分各自在这批被打分的候选里按最高、最低值缩放到 0–1（min-max 归一化），再按 `综合分 = model_weight × 模型归一 + (1 − model_weight) × RRF 归一` 合成一个分数；被打分的候选按综合分降序写回自己原来的 RRF 槽位（同分保持 RRF 顺序，未打分的候选不动），最后再取前 15 条并抓取正文。先归一化再加权，是因为两边的原始数值尺度不同：模型分常挤在 0.8–1.0，RRF 分是很小的倒数和、并随搜索源和改写词变多而变大，不归一化时权重就失去了意义。某一边的分数全部相同时，它对每个候选贡献相同，排序由另一边决定。
@@ -507,19 +511,19 @@ JSON 配置支持 `disabled_sources`（默认为 `[]`）用来全局关闭某些
 | `candidate_limit` | `50` | 整数 10–200，超出即报错 | 进入重排的融合候选数；不足时全部候选参与。 |
 | `batch_size` | `20` | 整数 1–50，超出即报错 | 每批送模型打分的候选数；任一批失败即整段回退。 |
 | `rerank_timeout` | `10` | 数值 1–60（秒），超出即报错 | 重排阶段的总时间预算。 |
-| `model_weight` | `0.5` | 数值 0–1，超出即报错 | 模型分在综合排序中的份额，其余给 RRF；`1` 只按模型排序，`0` 保持 RRF 顺序。桌面端「05 搜索设置 → 模型重排」用滑块调整。 |
+| `model_weight` | `0.5` | 数值 0–1，超出即报错 | 模型分在综合排序中的份额，其余给 RRF；`1` 只按模型排序，`0` 直接走纯 RRF，不创建重排器、不读模型 Key、不发模型请求；结果先按全局同站上限选出，在入选集合内已打分的排在未打分的前面。桌面端「05 搜索设置 → 模型重排」用滑块调整。 |
 
 上述区间由 core（`rerank.py` 的 `CANDIDATE_LIMIT_RANGE` / `BATCH_SIZE_RANGE` / `RERANK_TIMEOUT_RANGE` / `MODEL_WEIGHT_RANGE`）硬校验，与桌面端设置页的上下界一致，二者接受的配置相同。`mode="rrf_model"` 却没有 `base_url` 或 `model` 是配置错误，不会静默回退。API 密钥**不是** `ranking` 的键。`mode="rrf_model"` 时对 `ranking` 严格校验：未知键、错误类型、越界值是 `ConfigError`（CLI 退出码 1，Python 适配层报 `invalid_request`），不会静默忽略或回退；`mode="rrf"`（关闭重排）时只校验 `mode`，块内其余字段被忽略，旧版本或手改留下的未知键不会让 CLI 启动失败。桌面端保存时只写入已知 `ranking` 键、丢弃未知字段，重新保存即可自愈；`doctor` 在发出任何搜索请求前解析并校验 `ranking`，坏配置在诊断时就暴露。按评审结论刻意不提供的键：`rrf_k`（RRF 常数固定 40 且计入快照指纹，可调会使全部已冻结评测资产失效）、`top_k`（输出恒为前 15 条）、`keep_per_source`（每源召回只有 10–20 条时恒为死配置）。
 
 **默认关闭且关闭时零模型调用**：不设置 `ranking` 或 `mode="rrf"` 时，不构造重排器、不读密钥、不产生任何模型请求。单次请求可用 CLI `search --rerank`（等价 `ranking={"mode":"rrf_model"}`）与 `--rerank-base-url` / `--rerank-model` 覆盖；端点参数不带 `--rerank` 是用法错误（退出码 2）。CLI 没有密钥参数：命令行会出现在 `ps` 里。Python 适配层 `search_web_tool` / `multi_search_tool` 暴露 `rerank` / `rerank_base_url` / `rerank_model` 参数；Core 请求 `SearchWebRequest.ranking` / `MultiSearchRequest.ranking` 也可直接传入同名字典覆盖。
 
-**回退语义**：模型阶段任何失败——缺 key、超时、限流（429）、鉴权（401/403）、响应非法（缺/多 `source_id`、分数越界或非有限值）——都整体放弃重排且不部分应用：结果保留完整 RRF 顺序，响应标记 `mode_requested`（请求的 mode）、`mode_used="rrf"` 和不含凭据的 `fallback_reason`（`timeout` / `rate_limit` / `auth` / `invalid_response` / `unavailable`），全部 `relevance_score=null`。human / Markdown 输出的排序行（`ranking:` / `**排序：**`）据此显示 `RRF 排序`、`模型重排` 或 `模型暂不可用，已使用 RRF`；`relevance_score` 只在模型实际打分时显示（human 输出 `relevance: 0.xxx`，Markdown 输出 `rel=0.xxx`）。
+**回退语义**：模型阶段任何失败——缺 key、超时、限流（429，最多两批在途；收到失败即停止补发）、鉴权（401/403）、响应非法（缺/多 `source_id`、分数越界或非有限值）——都整体放弃重排且不部分应用：结果保留完整 RRF 顺序，响应标记 `mode_requested`（请求的 mode）、`mode_used="rrf"` 和不含凭据的 `fallback_reason`（`timeout` / `rate_limit` / `auth` / `invalid_response` / `unavailable`），全部 `relevance_score=null`。human / Markdown 输出的排序行（`ranking:` / `**排序：**`）据此显示 `RRF 排序`、`模型重排` 或 `模型暂不可用，已使用 RRF`；`relevance_score` 只在模型实际打分时显示（human 输出 `relevance: 0.xxx`，Markdown 输出 `rel=0.xxx`）。
 
-**数据外发（开启前必读）**：`mode="rrf_model"` 会把**你的搜索问题文本**和每条候选的 `source_id`、`url`、`title`、摘要 `content`、`published_at` 发给你配置的 System One 服务（`POST {base_url}/systemone`）。若 `base_url` 指向本机网关（如 `127.0.0.1`），数据先到网关，再由网关转给它路由到的模型服务。`provider_ranks`、`rrf_score` 等排序元信息不送入模型，避免模型锚定它要改进的顺序。密钥按 `SYSTEMONE_API_KEY` → `~/.multi-search/keys.json` 的 `systemone` 条目的顺序读取：不写入设置、不进入搜索 Key 轮换、桌面端只写不读回；缺 key 时 fail-closed 报 `auth` 回退。请求不经过抓取网页用的 SSRF 防护（目标是你自己配置的端点，常是本机网关），但不跟随重定向，避免把密钥带到别的地址。对一个默认本地、无后台服务的工具，这意味着开启重排是当前唯一会把查询内容主动发往第三方模型服务的路径——关闭时此路径完全不存在。
+**数据外发（开启前必读）**：`mode="rrf_model"` 且 `model_weight > 0` 时，会把**你的搜索问题文本**和每条候选的 `source_id`、`url`、`title`、摘要 `content`、`published_at` 发给你配置的 System One 服务（`POST {base_url}/systemone`）。若 `base_url` 指向本机网关（如 `127.0.0.1`），数据先到网关，再由网关转给它路由到的模型服务。`provider_ranks`、`rrf_score` 等排序元信息不送入模型，避免模型锚定它要改进的顺序。密钥按 `SYSTEMONE_API_KEY` → `~/.multi-search/keys.json` 的 `systemone` 条目的顺序读取：不写入设置、不进入搜索 Key 轮换、桌面端只写不读回；缺 key 时 fail-closed 报 `auth` 回退。请求不经过抓取网页用的 SSRF 防护（目标是你自己配置的端点，常是本机网关），但不跟随重定向，避免把密钥带到别的地址。对一个默认本地、无后台服务的工具，这意味着开启重排是当前唯一会把查询内容主动发往第三方模型服务的路径——关闭时此路径完全不存在。
 
 **System One 协议**：每批一次请求，`state` 携带 `query` 与按 `source_id` 键控的候选（`title` / `url` / `snippet` / 可选 `published_at`），`questions` 为每条候选一个 `type: "score"` 问题，`criteria` 是 0–4 五档评分标准（数组）。问题键不展示给模型，所以每条 `instructions` 都写明「仅评价候选 <id>」。响应 `answers.<id>.score` 是按概率加权的 0–4 分，除以 4 得到 `relevance_score`。该格式已对本机 magpie 网关的 `/v1/systemone` 实测：返回的分数能把相关候选排到前面。
 
-**接线方式**：适配器由 core 构造——`run_search_candidates` 在 `mode="rrf_model"` 且调用方未注入 `reranker=` 时，按合并后（配置文件 + 请求覆盖）的 `base_url` / `model` 经 `build_reranker` 构造 `SystemOneReranker`，因此 CLI `--rerank`、Python 适配层参数以及桌面端写入的配置块（无需 `--rerank`）都会真正触发重排。**只要能读到密钥，开启后每次搜索都会向配置的端点发送请求**；密钥缺失时适配器 fail-closed，不发请求并按 `auth` 回退 RRF；服务不可达、超时、限流等按对应 `fallback_reason`（`unavailable`、`timeout`、`rate_limit` 等）回退。显式注入的 `reranker=` 仍优先，用于测试与将来的离线回放。
+**接线方式**：适配器由 core 构造——`run_search_candidates` 在 `mode="rrf_model"`、权重大于 0 且调用方未注入 `reranker=` 时，按合并后（配置文件 + 请求覆盖）的 `base_url` / `model` 经 `build_reranker` 构造 `SystemOneReranker`，因此 CLI `--rerank`、Python 适配层参数以及桌面端写入的配置块（无需 `--rerank`）都会真正触发重排。**只要能读到密钥，开启后模型权重大于 0 且有候选时才会向配置的端点发送请求**；密钥缺失时适配器 fail-closed，不发请求并按 `auth` 回退 RRF；服务不可达、超时、限流等按对应 `fallback_reason`（`unavailable`、`timeout`、`rate_limit` 等）回退。显式注入的 `reranker=` 仍优先，用于测试与将来的离线回放。
 
 **评测不可回放**：`replay_snapshot` 的契约是「no registry, provider, keys or networking」，模型重排天然不在离线回放范围内。v1 的处理见 [评测可复现性限制](docs/query-fusion-evaluation.md#模型重排与离线回放限制)。
 
@@ -598,7 +602,13 @@ GitHub Actions（`.github/workflows/test.yml`）在每次 push / PR 上运行：
 - `desktop-js`：`npm ci` 后跑 DOM/UI 测试和 `npm run typecheck`。
 - `desktop-rust`（Windows）与 `desktop-macos`（macOS）：按 `rust-toolchain.toml` 安装工具链，`--features test-fixtures,ts`、install boundary 与 `install_release_boundary` 覆盖全部测试目标，其中 `install_platform` 显式登记（本 crate 关闭自动发现），分别验证 Windows 与 macOS 的安装、更新、回滚和卸载。Windows 侧另由 `scripts/rust_ci_matrix.py` 在一次性 profile 与网络防护下跑 Rust ↔ Python interop 矩阵和 `tauri.check.conf.json` overlay 检查。overlay 与 fixture 测试都不构造真实 bundle，不替代真实安装器、原生窗口动态 ACL 或发布验收。
 
+桌面正式发布前，`.github/workflows/desktop-release.yml` 复用同一提交的 `test.yml` push 结果，核对 17 个任务及关键测试步骤。缺失、失败、跳过或超时均保留草稿；测试通过后可在原标签上重跑发布任务。
+
 已签名的 Windows 安装包由手动触发的 `.github/workflows/release.yml` 构建。macOS 的受管 bundle 用 `python scripts/build_cli_release.py --target macos` 构建，运行时为锁定的 python-build-standalone arm64 CPython；当前对 Mach-O 做本地 ad-hoc 签名，可本机运行，但**未**做 Developer ID 签名与公证，因此不构成可分发的 Gatekeeper 通过产物。2026-10-22 修复轮次的验证边界与延期项见 [最终独立复验](docs/independent-review-final-2026-10-22.md)。
+
+### 为什么从历史记录重新搜索需要确认？
+
+重搜前会重新读取配置，显示这次的目标。旧记录未保存来源清单或分组成员已变更时，需确认当前列表；分组或来源已删除、已禁用时，请重新选择，不会静默改用默认分组。切换分组会同步超时值，手动改过的除外。
 
 ### 为什么结果里没有 Twitter/X？
 

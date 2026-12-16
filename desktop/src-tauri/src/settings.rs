@@ -1,5 +1,5 @@
-//! 桌面搜索设置只保存在 config.sqlite 的 settings JSON 中；仅首次写入设置记录时
-//! 以可解析的用户级 JSON 配置为底，之后不再读取旧 JSON/env/dev 文件。
+//! 桌面搜索设置只保存在 config.sqlite 的 settings JSON 中；设置记录不存在时
+//! 预览用户级 JSON，并在首次写入时以它为底，之后不再读取旧 JSON/env/dev 文件。
 //! 保存前完整校验动态路由，并在 Immediate 事务内保留所有未知字段。
 
 use crate::provider;
@@ -401,38 +401,29 @@ pub fn builtin_routes() -> RouteMap {
     ])
 }
 
+/// Sparse settings patch. Omitted or null fields preserve the stored value (including absence).
+/// An empty Cookie path clears it. A ranking edit replaces the block with its known keys.
+/// Source toggles use expected_disabled_sources to reject concurrent list changes.
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export_to = "types.d.ts"))]
 pub struct SettingsInput {
-    pub route: String,
-    /// `None` keeps the stored `timeout` exactly as it is (including absent), so a caller that
-    /// did not edit the timeout can never rewrite it.
-    #[serde(default)]
+    pub route: Option<String>,
     pub timeout: Option<u32>,
-    #[serde(default)]
-    pub disabled_sources: Vec<String>,
-    #[serde(default)]
+    pub disabled_sources: Option<Vec<String>>,
+    pub expected_disabled_sources: Option<Vec<String>>,
     pub routes: Option<RouteMap>,
-    #[serde(default)]
     pub twitter_cookies_path: Option<String>,
-    /// `None` 表示本次保存不动该键；`Some(vec)` 才写入。
-    #[serde(default)]
     pub scrape_backends: Option<Vec<String>>,
-    /// `None` 表示本次保存整块 `ranking` 都不动；`Some` 时按块内已知键整块重写，
-    /// 不认识的同级键会在保存时丢弃。
-    #[serde(default)]
     pub ranking: Option<RankingInput>,
-    /// `None` 表示本次保存不动 `max_results_per_site`。
-    #[serde(default)]
     pub max_results_per_site: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Validated {
-    pub route: String,
+    pub route: Option<String>,
     pub timeout: Option<u32>,
-    pub disabled_sources: Vec<String>,
+    pub disabled_sources: Option<Vec<String>>,
     pub routes: Option<RouteMap>,
     pub twitter_cookies_path: Option<String>,
     pub scrape_backends: Option<Vec<String>>,
@@ -457,6 +448,10 @@ pub struct SettingsView {
     /// True when the stored timeout is outside `timeout_min..=timeout_max`. Only an edited value
     /// must be in range.
     pub timeout_out_of_range: bool,
+    // Internal watchdog fallback for older CLIs that do not report stage budgets.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub(crate) scrape_timeout: u64,
     pub effective_timeout: u32,
     pub effective_timeouts: BTreeMap<String, u32>,
     pub routes: RouteMap,
@@ -517,19 +512,12 @@ pub fn user_config_path(environment: &RuntimeEnvironment) -> Option<PathBuf> {
         .map(|home| home.join(".multi-search/multi-search-config.json"))
 }
 
-/// 当前生效配置的读取来源：`cli_env` 表示 CLI 被 `MULTI_SEARCH_CONFIG` 指向单独的 JSON 文件，
-/// `sqlite` 表示共享配置数据库，`defaults` 表示尚无落盘配置。
-fn read_source(environment: &RuntimeEnvironment, present: bool) -> &'static str {
-    if environment
-        .variables
-        .get(CLI_CONFIG_ENV)
-        .is_some_and(|value| !value.is_empty())
-    {
+// CLI_CONFIG_ENV points to a separate CLI-only file, never a desktop import target.
+fn read_source(environment: &RuntimeEnvironment, base: &'static str) -> &'static str {
+    if environment.variables.get(CLI_CONFIG_ENV).is_some_and(|value| !value.is_empty()) {
         "cli_env"
-    } else if present {
-        "sqlite"
     } else {
-        "defaults"
+        base
     }
 }
 
@@ -636,8 +624,8 @@ fn config_routes(object: &Map<String, Value>) -> Result<(RouteMap, String), Stri
 }
 
 pub fn validate(input: &SettingsInput) -> Result<Validated, String> {
-    let route = canonical_route_id(&input.route);
-    if !route_id_valid(&route) {
+    let route = input.route.as_deref().map(canonical_route_id);
+    if route.as_ref().is_some_and(|id| !route_id_valid(id)) {
         return Err("不支持的搜索路由".into());
     }
     if input
@@ -649,22 +637,22 @@ pub fn validate(input: &SettingsInput) -> Result<Validated, String> {
     let routes = input.routes.as_ref().map(normalize_routes).transpose()?;
     if routes
         .as_ref()
-        .is_some_and(|routes| !routes.contains_key(&route))
+        .zip(route.as_ref())
+        .is_some_and(|(routes, id)| !routes.contains_key(id))
     {
         return Err("当前路由不能被删除，请先切换到其他路由".into());
     }
-    let mut disabled = Vec::new();
-    for raw in &input.disabled_sources {
-        let name = source_name(raw)?.to_string();
-        if !disabled.contains(&name) {
-            disabled.push(name);
-        }
-    }
-    disabled.sort();
+    let disabled = input.disabled_sources.as_ref().map(|names| {
+        let mut values = names.iter().map(|raw| source_name(raw).map(str::to_string))
+            .collect::<Result<Vec<_>, _>>()?;
+        values.sort();
+        values.dedup();
+        Ok::<_, String>(values)
+    }).transpose()?;
     let twitter = match input.twitter_cookies_path.as_deref().map(str::trim) {
-        None | Some("") => None,
+        None => None,
         Some(path) => {
-            if path.len() > MAX_PATH_BYTES || path.contains('\0') {
+            if path.len() > MAX_PATH_BYTES || path.contains('\0') || inline_cookie(path) {
                 return Err("Twitter cookie 文件路径无效".into());
             }
             Some(path.to_string())
@@ -720,7 +708,7 @@ fn validate_ranking(input: &RankingInput) -> Result<RankingState, String> {
         return Err("重排模式必须是 rrf 或 rrf_model".into());
     }
     let base_url = input.base_url.trim().trim_end_matches('/');
-    if !base_url_valid(base_url) {
+    if !base_url_valid(base_url) || url_has_credentials(base_url) {
         return Err("Base URL 必须是 http(s) 地址，例如 http://127.0.0.1:3425/v1，且不能带 ? 或 #".into());
     }
     let model = input.model.trim();
@@ -811,73 +799,145 @@ pub fn save_systemone_key(environment: &RuntimeEnvironment, key: &str) -> Result
     Ok(view(environment))
 }
 
-fn read_object(connection: &rusqlite::Connection) -> Result<Map<String, Value>, String> {
-    let text: Option<String> = connection
-        .query_row("SELECT data FROM settings WHERE id=1", [], |row| row.get(0))
-        .optional()
-        .map_err(|_| "无法读取配置数据库设置".to_string())?;
-    match text {
-        None => Ok(Map::new()),
-        Some(text) => match serde_json::from_str(&text) {
-            Ok(Value::Object(map)) => Ok(map),
-            _ => Err("现有设置不是有效 JSON 对象，未保存".into()),
-        },
+// A record, even {}, is authoritative. A credentials-only DB is not a settings record.
+// The same selection happens for previews and inside every IMMEDIATE write transaction.
+type Base = (Map<String, Value>, &'static str);
+
+fn effective_base(
+    connection: Option<&rusqlite::Connection>,
+    environment: &RuntimeEnvironment,
+) -> Result<Base, String> {
+    if let Some(connection) = connection {
+        let text: Option<String> = connection
+            .query_row("SELECT data FROM settings WHERE id=1", [], |row| row.get(0))
+            .optional()
+            .map_err(|_| "无法读取配置数据库设置".to_string())?;
+        if let Some(text) = text {
+            let Ok(Value::Object(map)) = serde_json::from_str(&text) else {
+                return Err("现有设置不是有效 JSON 对象，未保存".into());
+            };
+            return Ok((map, "sqlite"));
+        }
+    }
+    let Some(path) = user_config_path(environment) else {
+        return Ok((Map::new(), "defaults"));
+    };
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+            return Ok((Map::new(), "defaults")),
+        Err(_) => return Err("无法读取用户配置 multi-search-config.json，未保存".into()),
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str(text.trim_start_matches('\u{feff}')) else {
+        return Err("用户配置 multi-search-config.json 不是有效 JSON 对象，未保存".into());
+    };
+    // Do not copy a keys file, inline cookies or a nested credential into plaintext settings.
+    // Keep unknown non-secret settings intact rather than silently discarding future CLI options.
+    if map.iter().any(|(key, value)| {
+        key.eq_ignore_ascii_case(SYSTEMONE_KEY_NAME) || key.eq_ignore_ascii_case("exa_admin")
+            || provider::entries().iter().any(|p| {
+                p.provider.is_some_and(|name| key.eq_ignore_ascii_case(name))
+                    || key.eq_ignore_ascii_case(p.source)
+            })
+            // Route IDs are free-form (e.g. "key"); their schema rejects arbitrary fields.
+            || (key != "routes" && credential_field(key, value))
+    }) {
+        return Err("用户配置 multi-search-config.json 含凭据字段，请移到密钥或 Cookie 文件后重试".into());
+    }
+    Ok((map, "user"))
+}
+
+fn inline_cookie(text: &str) -> bool {
+    text.trim_start().starts_with(['{', '[']) || text.contains("auth_token=") || text.contains("ct0=")
+}
+
+fn url_has_credentials(text: &str) -> bool {
+    text.split_once("://").is_some_and(|(_, rest)| {
+        rest.split('/').next().is_some_and(|host| host.contains('@')) || rest.contains(['?', '#'])
+    })
+}
+
+fn credential_field(name: &str, value: &Value) -> bool {
+    let key = name.to_ascii_lowercase().replace('-', "_");
+    let suffix = key.rsplit('_').next().unwrap_or_default();
+    if matches!(suffix, "key" | "keys" | "token" | "secret" | "password" | "cookie" | "cookies"
+        | "ct0" | "authorization" | "credentials" | "credential" | "pat")
+        || ["apikey", "apikeys", "authtoken", "accesstoken"].iter().any(|s| key.ends_with(s))
+    {
+        return true;
+    }
+    match value {
+        Value::Object(map) => map.iter().any(|(k, v)| credential_field(k, v)),
+        Value::Array(items) => items.iter().any(|v| credential_field("", v)),
+        Value::String(text) if key == "base_url" => url_has_credentials(text),
+        Value::String(text) if key == "twitter_cookies_path" => inline_cookie(text),
+        _ => false,
     }
 }
 
-/// 用户级 JSON 配置作为首次写入的底稿。只接受可解析的 JSON 对象；文件缺失、不可读或
-/// 不是对象时静默忽略，桌面端不能因为一份 CLI 旧配置而无法保存。
-fn read_legacy_object(environment: &RuntimeEnvironment) -> Option<Map<String, Value>> {
-    let path = user_config_path(environment)?;
-    let text = std::fs::read_to_string(path).ok()?;
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(map)) => Some(map),
+fn validate_base(object: &Map<String, Value>) -> Result<(RouteMap, String), String> {
+    if object.get("disabled_sources").is_some_and(|v| !v.is_null() && !v.is_array())
+        || object.get("twitter_cookies_path").is_some_and(|v| !v.is_null() && !v.is_string())
+    {
+        return Err("搜索源禁用列表或 Cookie 文件路径无效，未保存".into());
+    }
+    config_routes(object)
+}
+
+fn preview(environment: &RuntimeEnvironment) -> Result<Base, String> {
+    let connection = match config_path(environment) {
+        Some(path) if path.try_exists().map_err(|_| "无法读取配置数据库")? =>
+            Some(crate::config_db::open(&path)?),
         _ => None,
-    }
+    };
+    effective_base(connection.as_ref(), environment)
 }
 
-/// 写事务内读取底稿：设置记录尚不存在时先导入用户 JSON 配置，再合并本次编辑；
-/// 记录一旦存在，JSON 就永不再参与。
-fn read_write_base(
+pub(crate) fn cookie_settings(environment: &RuntimeEnvironment) -> Result<Map<String, Value>, String> {
+    let (object, _) = preview(environment)?;
+    validate_base(&object)?;
+    Ok(object)
+}
+
+pub(crate) fn read_write_base(
     connection: &rusqlite::Connection,
     environment: &RuntimeEnvironment,
 ) -> Result<Map<String, Value>, String> {
-    if crate::config_db::settings_record_exists(connection)? {
-        read_object(connection)
-    } else {
-        Ok(read_legacy_object(environment).unwrap_or_default())
-    }
+    let (object, _) = effective_base(Some(connection), environment)?;
+    validate_base(&object)?;
+    Ok(object)
+}
+
+fn known_disabled(object: &Map<String, Value>) -> Vec<String> {
+    let mut disabled = object.get("disabled_sources").and_then(Value::as_array)
+        .into_iter().flatten().filter_map(Value::as_str)
+        .filter_map(|raw| source_name(raw).ok().map(str::to_string))
+        .collect::<Vec<_>>();
+    disabled.sort();
+    disabled.dedup();
+    disabled
 }
 
 fn merge(mut map: Map<String, Value>, valid: &Validated) -> Map<String, Value> {
-    map.insert("type".into(), Value::String(valid.route.clone()));
+    if let Some(route) = &valid.route {
+        map.insert("type".into(), Value::String(route.clone()));
+    }
     if let Some(timeout) = valid.timeout {
         map.insert("timeout".into(), Value::from(timeout));
     }
     if let Some(cap) = valid.max_results_per_site {
         map.insert("max_results_per_site".into(), Value::from(cap));
     }
-    // Known entries are replaced by the edit; entries the desktop does not recognise (a newer
-    // CLI's source, or a non-string value) are never dropped.
-    let unknown: Vec<Value> = map
-        .get("disabled_sources")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
+    if let Some(names) = &valid.disabled_sources {
+        // Preserve unrecognised entries, including values from a newer CLI.
+        let mut disabled: Vec<_> = names.iter().cloned().map(Value::String).collect();
+        if let Some(items) = map.get("disabled_sources").and_then(Value::as_array) {
+            disabled.extend(items.iter()
                 .filter(|item| item.as_str().is_none_or(|raw| source_name(raw).is_err()))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut disabled: Vec<Value> = valid
-        .disabled_sources
-        .iter()
-        .cloned()
-        .map(Value::String)
-        .collect();
-    disabled.extend(unknown);
-    map.insert("disabled_sources".into(), Value::Array(disabled));
+                .cloned());
+        }
+        map.insert("disabled_sources".into(), Value::Array(disabled));
+    }
     if let Some(routes) = &valid.routes {
         map.insert(
             "routes".into(),
@@ -885,9 +945,11 @@ fn merge(mut map: Map<String, Value>, valid: &Validated) -> Map<String, Value> {
         );
     }
     if let Some(path) = &valid.twitter_cookies_path {
-        map.insert("twitter_cookies_path".into(), Value::String(path.clone()));
-    } else {
-        map.remove("twitter_cookies_path");
+        if path.is_empty() {
+            map.remove("twitter_cookies_path");
+        } else {
+            map.insert("twitter_cookies_path".into(), Value::String(path.clone()));
+        }
     }
     if let Some(chain) = &valid.scrape_backends {
         map.insert("scrape_backends".into(), serde_json::json!(chain));
@@ -912,18 +974,22 @@ pub fn save(
     input: &SettingsInput,
 ) -> Result<SettingsView, String> {
     let valid = validate(input)?;
+    if valid == Validated::default() {
+        // A click with no edits must not start shadowing a live JSON file.
+        let current = view(environment);
+        return if current.status == "config_unreadable" { Err(current.message) } else { Ok(current) };
+    }
     let path = config_path(environment).ok_or("无法定位配置数据库")?;
     let mut connection = crate::config_db::open(&path)?;
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| "配置数据库事务失败".to_string())?;
     let existing = read_write_base(&transaction, environment)?;
-    let (existing_routes, _) = config_routes(&existing)?;
-    let selected_routes = valid.routes.as_ref().unwrap_or(&existing_routes);
-    if !selected_routes.contains_key(&valid.route) {
-        return Err("当前路由不能被删除，请先切换到其他路由".into());
+    if input.expected_disabled_sources.as_ref().is_some_and(|expected| *expected != known_disabled(&existing)) {
+        return Err("搜索源设置已改变，请刷新后重试".into());
     }
     let object = merge(existing, &valid);
+    config_routes(&object).map_err(|_| "当前路由不能被删除，请先切换到其他路由".to_string())?;
     let body = serde_json::to_string(&object).map_err(|_| "无法序列化设置".to_string())?;
     transaction
         .execute(
@@ -954,7 +1020,6 @@ pub fn save_scrape_backends(environment: &RuntimeEnvironment, backends: &[String
     let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| "配置数据库事务失败".to_string())?;
     let mut existing = read_write_base(&transaction, environment)?;
-    config_routes(&existing)?;
     existing.insert("scrape_backends".into(), serde_json::json!(chain));
     let body = serde_json::to_string(&existing).map_err(|_| "无法序列化设置".to_string())?;
     transaction.execute("INSERT INTO settings(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data", [body])
@@ -999,7 +1064,6 @@ pub fn save_scrape_backend_timeout(environment: &RuntimeEnvironment, seconds: u3
     let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| "配置数据库事务失败".to_string())?;
     let mut existing = read_write_base(&transaction, environment)?;
-    config_routes(&existing)?;
     existing.insert("scrape_backend_timeout".into(), Value::from(seconds));
     let body = serde_json::to_string(&existing).map_err(|_| "无法序列化设置".to_string())?;
     transaction.execute("INSERT INTO settings(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data", [body])
@@ -1015,7 +1079,6 @@ pub fn save_debug_log(environment: &RuntimeEnvironment, enabled: bool) -> Result
     let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| "配置数据库事务失败".to_string())?;
     let mut existing = read_write_base(&transaction, environment)?;
-    config_routes(&existing)?;
     existing.insert("debug_log".into(), Value::Bool(enabled));
     let body = serde_json::to_string(&existing).map_err(|_| "无法序列化设置".to_string())?;
     transaction.execute("INSERT INTO settings(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data", [body])
@@ -1037,7 +1100,7 @@ pub fn view_with_dev(environment: &RuntimeEnvironment, _: &Path) -> SettingsView
     view(environment)
 }
 
-fn unreadable_view(path: Option<PathBuf>, environment: &RuntimeEnvironment) -> SettingsView {
+fn unreadable_view(path: Option<PathBuf>, environment: &RuntimeEnvironment, reason: String) -> SettingsView {
     let present = path.as_ref().is_some_and(|path| path.exists());
     SettingsView {
         config_path: path.map(|path| path.to_string_lossy().into_owned()),
@@ -1052,13 +1115,14 @@ fn unreadable_view(path: Option<PathBuf>, environment: &RuntimeEnvironment) -> S
         }
         .into(),
         file_present: present,
-        read_source: read_source(environment, present).into(),
+        read_source: read_source(environment, "unreadable").into(),
         route: String::new(),
         timeout: 60,
         timeout_configured: false,
         timeout_min: TIMEOUT_MIN,
         timeout_max: TIMEOUT_MAX,
         timeout_out_of_range: false,
+        scrape_timeout: crate::execution::body_timeout(None),
         effective_timeout: 60,
         effective_timeouts: BTreeMap::new(),
         routes: RouteMap::new(),
@@ -1090,34 +1154,31 @@ fn unreadable_view(path: Option<PathBuf>, environment: &RuntimeEnvironment) -> S
         rerank_key: rerank_key_status(environment),
         debug_log: false,
         status: "config_unreadable".into(),
-        message: "配置数据库无法读取，或 routes/type 不是有效配置；保存已被阻止。".into(),
+        message: format!("{reason}。保存已被阻止。"),
     }
 }
 
 pub fn view(environment: &RuntimeEnvironment) -> SettingsView {
     let path = config_path(environment);
     let present = path.as_ref().is_some_and(|path| path.exists());
-    let object = if present {
-        path.as_ref()
-            .ok_or_else(|| "无法定位配置数据库".to_string())
-            .and_then(|path| crate::config_db::open(path))
-            .and_then(|connection| read_object(&connection))
-    } else {
-        Ok(Map::new())
+    let (object, source) = match preview(environment) {
+        Ok(base) => base,
+        Err(reason) => return unreadable_view(path, environment, reason),
     };
-    let object = match object {
-        Ok(object) => object,
-        Err(_) => return unreadable_view(path, environment),
-    };
-    let (routes, route) = match config_routes(&object) {
+    let (routes, route) = match validate_base(&object) {
         Ok(state) => state,
-        Err(_) => return unreadable_view(path, environment),
+        Err(reason) => return unreadable_view(path, environment, reason),
     };
-    let configured_timeout = object
-        .get("timeout")
-        .and_then(Value::as_u64)
-        .filter(|timeout| *timeout >= 1 && *timeout <= u32::MAX as u64)
-        .map(|timeout| timeout as u32);
+    // Legacy config accepts integer strings. A configured zero is an
+    // out-of-range preview, not permission to silently substitute 60 seconds.
+    let configured_timeout = object.get("timeout").and_then(|v| {
+        let value = match v {
+            Value::String(s) => s.trim().parse::<i64>().ok()?,
+            Value::Number(n) => n.as_i64()?,
+            _ => return None,
+        };
+        u32::try_from(value.max(0)).ok()
+    });
     let timeout_configured = configured_timeout.is_some();
     let timeout = configured_timeout.unwrap_or_else(|| route_default_timeout(&route));
     // Non-string entries are reported in their JSON spelling so the UI can show them.
@@ -1139,12 +1200,7 @@ pub fn view(environment: &RuntimeEnvironment) -> SettingsView {
         .filter(|raw| source_name(raw).is_err())
         .cloned()
         .collect();
-    let mut disabled_sources: Vec<String> = raw_disabled
-        .iter()
-        .filter_map(|raw| source_name(raw).ok().map(str::to_string))
-        .collect();
-    disabled_sources.sort();
-    disabled_sources.dedup();
+    let disabled_sources = known_disabled(&object);
     let effective_timeouts: BTreeMap<String, u32> = routes
         .iter()
         .map(|(id, config)| {
@@ -1190,13 +1246,14 @@ pub fn view(environment: &RuntimeEnvironment) -> SettingsView {
         }
         .into(),
         file_present: present,
-        read_source: read_source(environment, present).into(),
+        read_source: read_source(environment, source).into(),
         timeout_min: TIMEOUT_MIN,
         timeout_max: TIMEOUT_MAX,
         timeout_out_of_range: !(TIMEOUT_MIN..=TIMEOUT_MAX).contains(&timeout),
         route,
         timeout,
         timeout_configured,
+        scrape_timeout: crate::execution::body_timeout(object.get("scrape_timeout")),
         effective_timeout,
         effective_timeouts,
         routes,

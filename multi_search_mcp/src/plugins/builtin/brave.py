@@ -17,31 +17,21 @@ from . import brave_dashboard
 # requests, so the credit left is estimated from this machine's billable calls.
 BRAVE_PRICE_PER_REQUEST = 5.0 / 1000
 BRAVE_FREE_CREDIT_USD = 5.0
-# X-RateLimit-Policy names the monthly window: w=2592000 seconds.
-BRAVE_WINDOW_DAYS = 30
 CREDIT_PLAN_MARKER = "免费额度"
 
 
-def _window_calls(resets_at: str | None, extra: int = 0) -> int:
-    """Billable (non-failed) local Brave searches inside the current monthly window."""
-    start_day = None
-    if resets_at:
-        try:
-            start = datetime.fromisoformat(resets_at) - timedelta(days=BRAVE_WINDOW_DAYS)
-            start_day = start.astimezone().date().isoformat()
-        except ValueError:
-            start_day = None
-    snapshot = usage_store.read_usage("brave", days=BRAVE_WINDOW_DAYS)
-    calls = sum(
-        int(row["calls"]) - int(row["failures"]) for row in snapshot.daily
-        if row["purpose"] == "search" and (start_day is None or row["day"] >= start_day)
+def _next_month(now: datetime) -> datetime:
+    return (now.replace(day=28) + timedelta(days=4)).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0,
     )
-    return calls + extra
 
 
 def credit_fields(per_second: int | None, resets_at: str | None, *, extra_calls: int = 0) -> dict:
     """Report fields for the free monthly credit, as far as this machine has spent it."""
-    used = round(_window_calls(resets_at, extra_calls) * BRAVE_PRICE_PER_REQUEST, 4)
+    # A saved reset hint may be stale. Count the current UTC calendar month,
+    # not a rolling 30-day local window ending at the last observed reset.
+    now = datetime.now(timezone.utc)
+    used = round((usage_store.brave_month_calls(now=now) + extra_calls) * BRAVE_PRICE_PER_REQUEST, 4)
     remaining = round(max(0.0, BRAVE_FREE_CREDIT_USD - used), 4)
     rate = f" · 每秒 {per_second} 次" if per_second else ""
     note = " · 已用完，充值前搜索会失败" if remaining <= 0 else ""
@@ -50,8 +40,13 @@ def credit_fields(per_second: int | None, resets_at: str | None, *, extra_calls:
         "period": "month",
         "message": f"{CREDIT_PLAN_MARKER} ${BRAVE_FREE_CREDIT_USD:g}/月{rate} · 本机估算{note}",
     }
-    if resets_at:
-        fields["resets_at"] = resets_at
+    try:
+        reset = datetime.fromisoformat(resets_at.replace("Z", "+00:00")) if resets_at else None
+    except ValueError:
+        reset = None
+    if not reset or reset.tzinfo is None or reset <= now:
+        reset = _next_month(now)
+    fields["resets_at"] = reset.isoformat()
     return fields
 
 
@@ -84,7 +79,7 @@ def balance_brave(credential: str, ctx: BalanceContext) -> BalanceReport:
                     # Local account storage cannot invalidate a successfully read quota.
                     profile_note = " · 账号资料暂未保存"
             now = datetime.now(timezone.utc)
-            reset = (now.replace(day=28) + timedelta(days=4)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            reset = _next_month(now)
             return BalanceReport(
                 provider="brave", status="ok", scope="account", unit="usd", period="month",
                 limit=plan["credit"], used=plan["cost"],

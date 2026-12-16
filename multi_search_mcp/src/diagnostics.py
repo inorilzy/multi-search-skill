@@ -3,20 +3,16 @@ from __future__ import annotations
 
 import time
 
+from .scrape.service import configured_scrape_backends
 from .search.query_plan import build_query_plan
 from .search.query_policy import QueryFusionPolicy
 from .search.resolve import SearchPlanRequest, resolve_search_plan
 from .search.search_runner import ALL_SOURCE_NAMES, available_routes
+from .search.rerank import RerankPolicy
 from .state import runtime
 from .state.keys import (
-    DISPLAY_KEYS_FILE,
-    KEY_ENV_NAMES,
-    KeysError,
-    count_jina_keys,
-    credential_entries,
-    default_keys_file,
-    key_sources,
-    keys_file_permission_warning,
+    DISPLAY_KEYS_FILE, KEY_ENV_NAMES, KeysError, count_jina_keys, credential_entries,
+    default_keys_file, key_sources, keys_file_permission_warning,
 )
 from .state.operations import key_status, site_scraper_stats
 from .state.state_store import StateStore
@@ -25,10 +21,7 @@ from .support.config import CONFIG_SCHEMA_VERSION, config_list, load_config, res
 from .support.secrets import scrub_secrets
 
 
-# Settings-database protocol handshake checked by the desktop
-# (``credential_commands::supports_storage``). The identifier is kept stable for
-# that check; ``config.sqlite`` now holds only the ``settings`` record, and API
-# keys live in ``~/.multi-search/keys.json``.
+# Stable desktop handshake. Only settings live in config.sqlite; keys are in keys.json.
 CONFIG_STORAGE_BACKEND = "keys-file"
 
 
@@ -77,9 +70,7 @@ def doctor_data(include_keys: bool = True, include_network: bool = False) -> dic
     try:
         keys = credential_entries(runtime.load_runtime_keys(doctor_config))
     except KeysError as exc:
-        # doctor exists to diagnose key problems, so a corrupt keys file must be
-        # reported, not raised — otherwise the one tool that could explain the
-        # failure becomes unusable.
+        # A corrupt key file should be diagnosed, not raised.
         keys_error = str(exc)
     store = StateStore()
     config_path, config_path_source = resolve_config_path_source()
@@ -96,6 +87,7 @@ def doctor_data(include_keys: bool = True, include_network: bool = False) -> dic
     try:
         config = load_config()
         doctor_plan = resolve_search_plan(SearchPlanRequest(), config)
+        configured_scrape_backends(config)
         # Configured routes (desktop JSON) are what a real search accepts.
         route_names = list(getattr(doctor_plan, "available_routes", route_names))
         variants = config_list(config, "expand") or config_list(config, "expand_queries")
@@ -127,6 +119,13 @@ def doctor_data(include_keys: bool = True, include_network: bool = False) -> dic
     }
     if config_error:
         data["config_error"] = config_error
+    else:
+        # Desktop passes its own --timeout for retrieval. These stages follow it serially.
+        policy = RerankPolicy.from_config(config)
+        data["search_stage_budgets"] = {
+            "rerank_s": policy.rerank_timeout if policy.enabled and policy.model_weight else 0,
+            "fetch_s": doctor_plan.scrape_timeout,
+        }
     if include_network:
         from .support.http import urlopen_retry
 

@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import urllib.parse
 from typing import Any
 
 from ..support.models import ANSWER_SOURCES, content_kind_priority, is_empty_result, search_content
-from ..support.urlutil import _is_tracking_param
+from ..support.urlutil import _is_tracking_param, is_valid_result_url
 from .query_policy import QueryFusionPolicy
 
 
@@ -19,7 +18,6 @@ SEARCH_HIT_CONTENT_CHARS = 1200
 MAX_RESULTS_PER_SITE = 3
 # Fused candidates kept for the site cap to choose from (pure RRF path).
 DIVERSITY_POOL_LIMIT = 60
-_REPEATED_SLASHES = re.compile(r"/{2,}")
 
 
 def canonicalize_url(url: str) -> str:
@@ -28,59 +26,38 @@ def canonicalize_url(url: str) -> str:
     HTTP and HTTPS stay distinct. Only syntax-level equivalences and known
     tracking parameters are normalized; unknown business parameters remain.
     """
-    value = str(url or "").strip()
-    try:
-        parts = urllib.parse.urlsplit(value)
-        scheme = parts.scheme.lower()
-        hostname = (parts.hostname or "").lower()
-        if not scheme or not hostname:
-            return value
+    if not is_valid_result_url(url):
+        return ""
+    parts = urllib.parse.urlsplit(url.strip())
+    scheme = parts.scheme.lower()
+    hostname = parts.hostname.lower()
+    host = f"[{hostname}]" if ":" in hostname else hostname
+    port = parts.port
+    if port is not None and not (
+        (scheme == "http" and port == 80)
+        or (scheme == "https" and port == 443)
+    ):
+        host = f"{host}:{port}"
 
-        host = f"[{hostname}]" if ":" in hostname else hostname
-        try:
-            port = parts.port
-        except ValueError:
-            return value
-        if port is not None and not (
-            (scheme == "http" and port == 80)
-            or (scheme == "https" and port == 443)
-        ):
-            host = f"{host}:{port}"
-
-        userinfo = ""
-        if parts.username is not None:
-            userinfo = urllib.parse.quote(parts.username, safe="")
-            if parts.password is not None:
-                userinfo += ":" + urllib.parse.quote(parts.password, safe="")
-            userinfo += "@"
-
-        query = [
-            (key, item)
-            for key, item in urllib.parse.parse_qsl(
-                parts.query, keep_blank_values=True
-            )
-            if not _is_tracking_param(key)
-        ]
-        # Stable key sorting keeps repeated business parameters in their
-        # original order (servers may interpret the first or last value).
-        query.sort(key=lambda pair: pair[0])
-        return urllib.parse.urlunsplit(
-            (
-                scheme,
-                userinfo + host,
-                # Providers return "a//b" and "a/b/" for the page at "a/b"; the
-                # displayed and fetched URL is still the provider's own spelling.
-                _REPEATED_SLASHES.sub("/", parts.path).rstrip("/") or "/",
-                urllib.parse.urlencode(query, doseq=True),
-                "",
-            )
-        )
-    except (TypeError, ValueError):
-        return value
+    # Keep raw fields: parse_qsl + urlencode conflates flags with empty
+    # values and replaces distinct non-UTF-8 escapes with the same character.
+    # Stable key sorting still preserves repeated business parameter order.
+    fields = []
+    for field in parts.query.split("&") if parts.query else ():
+        key = field.partition("=")[0]
+        if not _is_tracking_param(urllib.parse.unquote_plus(key)):
+            fields.append((key, field))
+    fields.sort(key=lambda pair: pair[0])
+    query = "&".join(field for _, field in fields)
+    # Paths are opaque: /page, /page/ and //page may be different resources.
+    return urllib.parse.urlunsplit((scheme, host, parts.path or "/", query, ""))
 
 
 def _site(hit: dict) -> str:
-    host = (urllib.parse.urlsplit(str(hit.get("canonical_url") or hit.get("url") or "")).hostname or "").lower()
+    try:
+        host = (urllib.parse.urlsplit(str(hit.get("canonical_url") or hit.get("url") or "")).hostname or "").lower()
+    except ValueError:
+        return ""
     return host[4:] if host.startswith("www.") else host
 
 
@@ -152,12 +129,12 @@ def _candidate_rows(query: str, rows: list[dict]) -> dict[str, dict[str, dict]]:
             or is_empty_result(row)
         ):
             continue
+        canonical_url = canonicalize_url(url)
+        if not canonical_url:
+            continue
         inferred_ranks[source] = inferred_ranks.get(source, 0) + 1
         rank = _provider_rank(row) or inferred_ranks[source]
         if rank < 1:
-            continue
-        canonical_url = canonicalize_url(url)
-        if not canonical_url:
             continue
         row["provider_rank"] = rank
         row["_query"] = query
@@ -219,9 +196,9 @@ def _public_hit(
         provider_ranks.append(rank)
 
     body_available = any(
-        bool(search_content(row).body)
-        or bool(row.get("body_available"))
+        bool(search_content(row).body) or bool(row.get("body_available"))
         for _, row in contributions
+        if row.get("url") == representative.get("url")
     )
     published_at = next(
         (

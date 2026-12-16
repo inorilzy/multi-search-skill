@@ -90,8 +90,22 @@ class UsageStoreTests(unittest.TestCase):
         with closing(sqlite3.connect(path)) as conn:
             self.assertEqual(
                 {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")},
-                {"balance_history", "call_daily"},
+                {"balance_history", "call_daily", "brave_month_utc"},
             )
+
+    def test_brave_legacy_daily_totals_seed_the_utc_counter_once_without_read_side_effects(self):
+        self.call("brave")
+        self.call("brave", failed=True)
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.execute("DROP TABLE brave_month_utc")
+        self.assertEqual(usage_store.brave_month_calls(now=NOW), 1)
+        with closing(sqlite3.connect(self.path)) as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM sqlite_master WHERE name='brave_month_utc'").fetchone())
+        self.call("brave")
+        self.append()
+        self.assertEqual(usage_store.brave_month_calls(now=NOW), 2)
+        self.call("brave")
+        self.assertEqual(usage_store.brave_month_calls(now=NOW), 3)
 
     def test_balance_identity_deduplicates_null_and_fingerprinted_keys(self):
         for fingerprint in (None, "anonymous", key_fingerprint("fixture-key")):

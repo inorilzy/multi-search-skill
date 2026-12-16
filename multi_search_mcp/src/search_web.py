@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 from .scrape.fetch import run_fetch_source
+from .scrape.service import configured_scrape_backends
 from .scrape.stage import run_ranked_fetch_stage
 from .search.candidate import SEARCH_RESULT_LIMIT
 from .search.candidates import run_search_candidates, search_outcome
@@ -52,6 +53,8 @@ def run_search_web(
             ("scrape_concurrency", scrape_concurrency),
         ) if value is not None
     })
+    if not request.no_fetch:
+        configured_scrape_backends(resolved_config)  # before spending any provider budget
     if keys is None:
         loaded = runtime.load_runtime_key_context(resolved_config)
         runtime_keys, runtime_key_errors = loaded.keys, loaded.errors
@@ -102,7 +105,7 @@ def run_search_web(
                 ),
                 state_store=store, scraper=scraper, keys=runtime_keys,
                 config=resolved_config, source_record=hit,
-                prefetched_body=prefetched.get(hit["canonical_url"]),
+                prefetched_body=prefetched.get(hit["url"]),
                 deadline=body_deadline,
                 runtime_timeout=remaining,
             )

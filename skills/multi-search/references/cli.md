@@ -5,7 +5,7 @@ The CLI runs Core directly; no MCP server or MCP client configuration is needed.
 
 ## Install
 
-Version 0.4.1 is released. From the repository root, run:
+Version 0.4.3 is released. From the repository root, run:
 
 ```sh
 uv tool install --force .

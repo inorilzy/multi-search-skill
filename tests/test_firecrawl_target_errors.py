@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import io
 import json
 import tempfile
@@ -55,6 +56,27 @@ class FirecrawlTargetErrorTests(unittest.TestCase):
         self.manager = SQLiteKeyManager(self.store)
         self.candidate = self.manager.candidates("firecrawl", [KEY])[0]
         self.keys = {"firecrawl": [KEY]}
+
+    def test_scrape_429_honours_retry_after_in_key_state(self):
+        error = HTTPError("https://api.firecrawl.dev/v2/scrape", 429, "limited",
+                          {"Retry-After": "42"}, response({"error": "Rate limit exceeded"}))
+        with mock.patch.object(firecrawl_scraper, "urlopen_retry", side_effect=error):
+            service.run_scrape(
+                service.ScrapeRequest(url=URL, backends=["firecrawl"], output="json"),
+                keys=self.keys, config={}, state_store=self.store,
+            )
+        row = self.manager.status_rows("firecrawl")[0]
+        self.assertEqual(row["status"], COOLDOWN)
+        duration = datetime.fromisoformat(row["cooldown_until"]) - datetime.fromisoformat(row["last_failure_at"])
+        self.assertAlmostEqual(duration.total_seconds(), 42, delta=1)
+
+    def test_scrape_rate_hint_uses_the_same_header_and_body_precedence_as_search(self):
+        for headers, expected in (({"retry-after": "42"}, 42), ({"Retry-After": "invalid"}, 15), ({}, 15)):
+            error = HTTPError("https://api.firecrawl.dev/v2/scrape", 429, "limited",
+                              headers, response({"error": "limited", "retryAfter": 15}))
+            with self.subTest(headers=headers), mock.patch.object(firecrawl_scraper, "urlopen_retry", side_effect=error):
+                result = firecrawl_scraper.scrape_url_firecrawl(URL, KEY)
+                self.assertEqual(result["retry_after"], expected)
 
     def test_ssl_target_error_preserves_in_flight_cooldown_and_reason(self):
         before = []

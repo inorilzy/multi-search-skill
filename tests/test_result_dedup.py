@@ -18,19 +18,19 @@ def _row(source, url, rank):
 
 
 class CanonicalVariantTests(unittest.TestCase):
-    def test_repeated_path_slashes_are_one_page(self):
+    def test_repeated_path_slashes_keep_distinct_resources(self):
         for variant in (
             "https://docs.python.org/3/library//asyncio.html",
             "https://docs.python.org/3//library/asyncio.html",
             "https://docs.python.org//3/library/asyncio.html",
         ):
-            self.assertEqual(canonicalize_url(variant), DOC, variant)
-        self.assertEqual(canonicalize_url("https://example.com//"), "https://example.com/")
+            self.assertEqual(canonicalize_url(variant), variant)
+        self.assertEqual(canonicalize_url("https://example.com//"), "https://example.com//")
 
-    def test_a_trailing_slash_does_not_split_one_page(self):
+    def test_a_trailing_slash_can_select_a_different_resource(self):
         page = "https://www.geeksforgeeks.org/python/asyncio-in-python"
-        self.assertEqual(canonicalize_url(page + "/"), canonicalize_url(page))
-        self.assertEqual(canonicalize_url(page + "//?id=1"), canonicalize_url(page + "?id=1"))
+        self.assertNotEqual(canonicalize_url(page + "/"), canonicalize_url(page))
+        self.assertNotEqual(canonicalize_url(page + "//?id=1"), canonicalize_url(page + "?id=1"))
         # The site root keeps its single slash.
         self.assertEqual(canonicalize_url("https://example.com"), "https://example.com/")
         self.assertEqual(canonicalize_url("https://example.com/"), "https://example.com/")
@@ -42,7 +42,7 @@ class CanonicalVariantTests(unittest.TestCase):
         # Unknown business parameters still keep URLs distinct.
         self.assertEqual(canonicalize_url(DOC + "?id=2&highlight=x"), DOC + "?id=2")
 
-    def test_variants_fuse_into_one_hit(self):
+    def test_tracking_variants_fuse_but_opaque_paths_do_not(self):
         rows = [
             _row("parallel", DOC, 1),
             _row("parallel", DOC.replace("/library/", "/library//"), 2),
@@ -50,7 +50,7 @@ class CanonicalVariantTests(unittest.TestCase):
             _row("brave", DOC, 1),
         ]
         hits = fuse_search_results([("q", rows)], response_id="dedup")
-        self.assertEqual([hit["canonical_url"] for hit in hits], [DOC])
+        self.assertEqual([hit["canonical_url"] for hit in hits], [DOC, DOC.replace("/library/", "/library//")])
         self.assertEqual(hits[0]["providers"], ["brave", "parallel"])
 
 
