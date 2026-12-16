@@ -323,7 +323,9 @@ fn cancellation_stops_owned_descendants_but_not_unrelated_processes() {
         "FIXTURE_CHILD_PID".into(),
         child_pid.to_string_lossy().into_owned(),
     );
-    let mut unrelated = Command::new(profile.root.join(multi_search_desktop::CLI_FILE_NAME))
+    // Spawn the independent control from the already-built fixture. It must
+    // not race another thread inheriting the writable fd of a fresh copy.
+    let mut unrelated = Command::new(common::fixture_cli())
         .arg("descendant")
         .stdout(Stdio::null())
         .spawn()
