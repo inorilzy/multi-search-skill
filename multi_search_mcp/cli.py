@@ -189,10 +189,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--limit", type=_bounded_int(1, None), default=4_000,
         help="characters to return, at least 1; values above 8000 use 8000 (default 4000)",
     )
-    read_parser.add_argument(
-        "--no-state", action="store_true",
-        help="read without the shared content cache (clean test/debug runs)",
-    )
     _add_format_argument(read_parser)
     read_parser.set_defaults(handler=_handle_read)
 
@@ -611,7 +607,6 @@ def _handle_read(args: argparse.Namespace) -> dict[str, Any]:
             keyword=args.keyword,
             offset=args.offset,
             limit=args.limit,
-            use_state=not args.no_state,
         )
     )
 

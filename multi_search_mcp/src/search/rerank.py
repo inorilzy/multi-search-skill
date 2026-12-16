@@ -43,13 +43,14 @@ from __future__ import annotations
 import json
 import math
 import os
+import queue
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from collections.abc import Mapping
-from concurrent.futures import Future, TimeoutError as FutureTimeoutError, as_completed
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
@@ -130,7 +131,7 @@ class RerankPolicy:
                 raise ConfigError(f"ranking.{name} must be a trimmed string of at most {limit} characters")
         if self.base_url and not _valid_base_url(self.base_url):
             raise ConfigError("ranking.base_url must be an http(s) URL without query or fragment")
-        if self.enabled and not (self.base_url and self.model):
+        if self.mode == "rrf_model" and not (self.base_url and self.model):
             # A switched-on rerank with nowhere to send it is a configuration
             # error, not a silent fallback.
             raise ConfigError("ranking.mode=rrf_model requires ranking.base_url and ranking.model")
@@ -162,7 +163,7 @@ class RerankPolicy:
 
     @property
     def enabled(self) -> bool:
-        return self.mode != "rrf"
+        return self.mode == "rrf_model" and self.model_weight > 0
 
     @classmethod
     def from_config(
@@ -284,6 +285,8 @@ def apply_rerank(
         meta["fallback_reason"] = reason
         return list(hits), meta
 
+    if not policy.enabled:
+        return list(hits), meta
     if reranker is None:
         return fail("unavailable")
     candidates = hits[: max(0, policy.candidate_limit)]
@@ -297,40 +300,43 @@ def apply_rerank(
     ]
     views = [[_candidate_view(hit) for hit in batch] for batch in batches]
 
-    submitted: list[tuple[int, Future]] = []
-    for index, batch in enumerate(views):
-        future = _RERANK_POOL.submit_before(
-            deadline, _score_batch, reranker, query, batch, deadline
-        )
-        if future is None:
-            reason = (
-                "timeout" if deadline - time.monotonic() <= 0 else "unavailable"
-            )
-            for _index, pending in submitted:
-                _RERANK_POOL.abandon(pending)
-            return fail(reason)
-        submitted.append((index, future))
-
+    # The pool is shared across searches. Block for admission only if we
+    # have no result to watch; otherwise an already failed batch could return
+    # a permit, admit another request and never be noticed until the deadline.
+    pending: set[Future] = set()
+    completed: queue.Queue[Future] = queue.Queue()
     scores: dict[str, float] = {}
-    failure: str | None = None
+    index = 0
     try:
-        # Judge batches in completion order: a later batch that fails fast must
-        # not wait for an earlier slow one before the stage falls back to RRF.
-        for future in as_completed(
-            [future for _index, future in submitted],
-            timeout=max(0.0, deadline - time.monotonic()),
-        ):
+        while index < len(views) or pending:
+            while index < len(views) and len(pending) < 2 and completed.empty():
+                if time.monotonic() >= deadline:
+                    return fail("timeout")
+                args = (_score_batch, reranker, query, views[index], deadline)
+                if pending:
+                    future = _RERANK_POOL.submit_nowait(*args)
+                    if future is None:
+                        break  # A sibling search holds the other slot.
+                else:
+                    future = _RERANK_POOL.submit_before(deadline, *args)
+                    if future is None:
+                        return fail("timeout" if time.monotonic() >= deadline else "unavailable")
+                pending.add(future)
+                future.add_done_callback(completed.put)
+                index += 1
+
             try:
-                scores.update(future.result())
+                finished = completed.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                return fail("timeout")
+            pending.remove(finished)
+            try:
+                scores.update(finished.result())
             except BaseException as exc:  # noqa: BLE001 - any failure falls back
-                failure = _reason_for(exc)
-                break
-    except FutureTimeoutError:
-        failure = "timeout"
-    if failure is not None:
-        for _index, pending in submitted:
-            _RERANK_POOL.abandon(pending)
-        return fail(failure)
+                return fail(_reason_for(exc))
+    finally:
+        for future in pending:
+            _RERANK_POOL.abandon(future)
 
     # Blend both opinions, then write the scored hits back into the RRF slots
     # they originally occupied.  Equal blended scores keep their RRF order.

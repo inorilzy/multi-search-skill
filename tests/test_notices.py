@@ -238,6 +238,37 @@ class RerankedResultOrderingTests(unittest.TestCase):
                 self.assertTrue(all(score is not None for score in scores[:candidate_limit]))
                 self.assertTrue(all(score is None for score in scores[candidate_limit:]))
 
+    def test_scored_and_unscored_pages_share_one_site_budget(self):
+        rows = (
+            [_row("brave", rank, site="a.example") for rank in range(1, 16)]
+            + [_row("brave", rank, site=f"b{rank}.example") for rank in range(16, 31)]
+        )
+        response = self._search(rows, 10)
+        self.assertEqual(len(response["results"]), 15)
+        self.assertEqual(sum("a.example/" in r["url"] for r in response["results"]), 3)
+        self.assertTrue(all(r["relevance_score"] is not None for r in response["results"][:3]))
+
+    def test_zero_weight_reuses_the_pure_rrf_path_without_model_requests(self):
+        rows = (
+            [_row("brave", rank, site="a.example") for rank in range(1, 16)]
+            + [_row("brave", rank, site=f"b{rank}.example") for rank in range(16, 31)]
+        )
+        def search(ranking):
+            return service.run_search_candidates(
+                service.SearchWebRequest(query="query", sources=["brave"], use_state=False),
+                providers=_providers(rows), keys={}, config={"ranking": ranking},
+            )
+        baseline = search({"mode": "rrf"})
+        with mock.patch("multi_search_mcp.src.search.candidates.build_reranker") as adapter:
+            zero = search({"mode": "rrf_model", "base_url": "https://gateway.test/v1",
+                           "model": "demo", "model_weight": 0, "candidate_limit": 10})
+        adapter.assert_not_called()
+        self.assertEqual(zero["mode_requested"], "rrf_model")
+        self.assertEqual(zero["mode_used"], "rrf")
+        self.assertIsNone(zero["fallback_reason"])
+        self.assertEqual([r["url"] for r in zero["results"]], [r["url"] for r in baseline["results"]])
+        self.assertTrue(all(r["relevance_score"] is None for r in zero["results"]))
+
     def test_rerank_diversity_pool_is_not_smaller_than_pure_rrf(self):
         rows = (
             [_row("brave", rank, site="a.example") for rank in range(1, 16)]

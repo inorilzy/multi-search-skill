@@ -223,7 +223,7 @@ def run_search_candidates(
         for hit in hits:
             hit["relevance_score"] = None
         rerank_meta = {
-            "mode_requested": "rrf", "mode_used": "rrf", "fallback_reason": None,
+            "mode_requested": rerank_policy.mode, "mode_used": "rrf", "fallback_reason": None,
         }
     hits = finalize_results(hits, SEARCH_RESULT_LIMIT, plan.max_results_per_site)
     debug_log.log_final_order(hits, plan.max_results_per_site)

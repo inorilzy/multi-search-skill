@@ -62,7 +62,7 @@ class CliSurfaceTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertNotIn("key_status", json.loads(out))
 
-    def test_no_state_is_available_on_search_fetch_and_read(self):
+    def test_no_state_applies_to_search_and_fetch_but_not_cache_only_read(self):
         captured = {}
 
         def fake_search(request):
@@ -82,11 +82,13 @@ class CliSurfaceTests(unittest.TestCase):
              mock.patch.object(cli, "run_read_source", side_effect=fake_read):
             self.assertEqual(run_cli("search", "q", "--no-state")[0], 0)
             self.assertEqual(run_cli("fetch", "src-1", "--no-state")[0], 0)
-            self.assertEqual(run_cli("read", "src-1", "--no-state")[0], 0)
+            self.assertEqual(run_cli("read", "src-1", "--no-state")[0], 2)
+            self.assertNotIn("read", captured)
+            self.assertEqual(run_cli("read", "src-1")[0], 0)
 
         self.assertFalse(captured["search"].use_state)
         self.assertFalse(captured["fetch"].use_state)
-        self.assertFalse(captured["read"].use_state)
+        self.assertTrue(captured["read"].use_state)
 
     def test_site_commands_read_and_write_the_same_core_state(self):
         with tempfile.TemporaryDirectory() as tmp:

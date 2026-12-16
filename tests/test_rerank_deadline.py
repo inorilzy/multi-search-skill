@@ -116,6 +116,54 @@ class RerankReadDeadlineTests(unittest.TestCase):
 
 
 class RerankBatchFallbackTests(unittest.TestCase):
+    def test_early_429_stops_admission_and_preserves_reason_with_more_batches(self):
+        release = threading.Event()
+        started = threading.Event()
+        calls = []
+
+        class BatchReranker:
+            def score(self, _query, candidates, *, deadline):
+                sid = str(candidates[0]["source_id"])
+                calls.append(sid)
+                if sid == "s0":
+                    started.wait(timeout=2)
+                    raise RerankError("rate_limit")
+                started.set()
+                release.wait(timeout=2)
+                return {sid: 0.5}
+
+        pool = BoundedDaemonExecutor(max_workers=2, thread_name_prefix="early-429")
+        self.addCleanup(pool.shutdown, wait=True, cancel_futures=True)
+        policy = RerankPolicy(mode="rrf_model", base_url="https://test.example",
+                              model="test", batch_size=1)
+        try:
+            with mock.patch("multi_search_mcp.src.search.rerank._RERANK_POOL", pool):
+                hits, meta = apply_rerank(_hits(10), "query", BatchReranker(),
+                                          policy=policy, deadline=time.monotonic() + 1)
+        finally:
+            release.set()
+        self.assertEqual(meta["fallback_reason"], "rate_limit")
+        self.assertEqual(meta["mode_used"], "rrf")
+        self.assertCountEqual(calls, ["s0", "s1"])
+        self.assertTrue(all(hit["relevance_score"] is None for hit in hits))
+
+    def test_healthy_batches_complete_even_with_a_shared_busy_slot(self):
+        pool = BoundedDaemonExecutor(max_workers=2, thread_name_prefix="busy-slot")
+        self.addCleanup(pool.shutdown, wait=True, cancel_futures=True)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        pool.submit_nowait(release.wait, 5)
+        scorer = mock.Mock()
+        scorer.score.side_effect = lambda q, c, **kw: {c[0]["source_id"]: 0.5}
+        policy = RerankPolicy(mode="rrf_model", base_url="https://test.example",
+                              model="test", batch_size=1)
+        with mock.patch("multi_search_mcp.src.search.rerank._RERANK_POOL", pool):
+            hits, meta = apply_rerank(_hits(10), "query", scorer,
+                                      policy=policy, deadline=time.monotonic() + 1)
+        self.assertEqual(meta["mode_used"], "rrf_model")
+        self.assertEqual(scorer.score.call_count, 10)
+        self.assertEqual([hit["relevance_score"] for hit in hits], [0.5] * 10)
+
     def test_fast_batch_failure_falls_back_without_waiting_for_slow_batch(self):
         pool = BoundedDaemonExecutor(max_workers=2, thread_name_prefix="test-rerank-batches")
         self.addCleanup(pool.shutdown, wait=True, cancel_futures=True)

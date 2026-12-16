@@ -34,13 +34,13 @@ def collect_notices(query_runs: list[tuple[str, list[dict]]]) -> list[dict]:
 
 
 def finalize_results(hits: list[dict], limit: int, per_site: int = MAX_RESULTS_PER_SITE) -> list[dict]:
-    """Apply the site cap without putting a scored hit behind unscored fillers."""
-    scored = [hit for hit in hits if hit.get("relevance_score") is not None]
-    unscored = [hit for hit in hits if hit.get("relevance_score") is None]
-    ordered = diversify_by_site(scored, limit, per_site)
-    if len(ordered) < limit:
-        ordered += diversify_by_site(unscored, limit - len(ordered), per_site)
-    return ordered
+    """Pick a diverse set first, then show scored hits before unscored fillers.
+
+    A soft site cap counts across both groups. Only re-admit a deferred page
+    if the candidate pool has too few other sites to fill the final list.
+    """
+    selected = diversify_by_site(hits, limit, per_site)
+    return sorted(selected, key=lambda hit: hit.get("relevance_score") is None)
 
 
 def search_outcome(provider_status: list[dict], errors: list[dict], results: list[dict]) -> str:
