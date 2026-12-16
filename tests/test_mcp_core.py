@@ -310,7 +310,7 @@ class ProviderMetadataDriftTests(unittest.TestCase):
     REGISTRY_COUNT_KEYS = {
         "baidu": "baidu", "brave": "brave", "parallel": "parallel", "tavily": "tavily", "exa": "exa",
         "serpapi": "serpapi",
-        "firecrawl": "firecrawl",
+        "firecrawl": "firecrawl", "deepseek": "deepseek",
         "github_repos": "github",
         "github_code": "github_code",
         "hackernews": "hackernews", "stackoverflow": "stackoverflow",
@@ -318,11 +318,11 @@ class ProviderMetadataDriftTests(unittest.TestCase):
     }
 
     # Frozen snapshot of current count membership, so derivation cannot silently
-    # add/drop a source. Both dicts currently share the same 13 keys.
+    # add/drop a source. Both dicts currently share the same 14 keys.
     COUNT_CAPS_KEYS = {
         "baidu", "brave", "parallel", "tavily", "exa", "github", "github_code", "hackernews", "serpapi",
         "stackoverflow", "firecrawl",
-        "twitter", "sov2ex",
+        "twitter", "sov2ex", "deepseek",
     }
     DEFAULT_COUNTS_KEYS = COUNT_CAPS_KEYS
 
@@ -339,7 +339,7 @@ class ProviderMetadataDriftTests(unittest.TestCase):
             "baidu": 50, "brave": 20, "parallel": 20, "tavily": 20, "exa": 100, "github": 100,
             "github_code": 100, "hackernews": 100, "serpapi": 100,
             "stackoverflow": 100, "firecrawl": 100,
-            "twitter": 20, "sov2ex": 50,
+            "twitter": 20, "sov2ex": 50, "deepseek": 50,
         }
         self.assertEqual(COUNT_CAPS, expected_caps)
         self.assertEqual(DEFAULT_COUNTS, {k: 10 for k in expected_caps})

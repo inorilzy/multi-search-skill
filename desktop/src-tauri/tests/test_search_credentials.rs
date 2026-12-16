@@ -236,3 +236,49 @@ fn other_secret_marked_variables_still_never_reach_the_child() {
         );
     }
 }
+
+#[test]
+fn only_an_explicit_or_custom_deepseek_search_receives_its_key() {
+    let mut profile = common::Profile::new();
+    set_variables(&mut profile, &[
+        ("DEEPSEEK_API_KEY", "synthetic-deepseek-env"),
+        ("BRAVE_SEARCH_API_KEY", "synthetic-brave-env"),
+        ("UNRELATED_API_KEY", "synthetic-unrelated-env"),
+    ]);
+    let manager = DesktopManager::new(profile.environment.clone());
+    for route in ["default", "fast", "all", "social", "dev"] {
+        let names = child_env(&manager, route, &[]);
+        assert!(!names.iter().any(|name| name == "DEEPSEEK_API_KEY"), "{route}");
+    }
+    let names = child_env(&manager, "default", &["deepseek"]);
+    assert!(names.iter().any(|name| name == "DEEPSEEK_API_KEY"));
+    assert!(!names.iter().any(|name| name == "BRAVE_SEARCH_API_KEY" || name == "UNRELATED_API_KEY"));
+    write_settings_db(
+        &mut profile, "deepseek-route.sqlite",
+        serde_json::json!({"type":"research", "routes": {"research": {"label":"Research", "sources":["deepseek"]}}}),
+    );
+    let manager = DesktopManager::new(profile.environment.clone());
+    let names = child_env(&manager, "research", &[]);
+    assert!(names.iter().any(|name| name == "DEEPSEEK_API_KEY"));
+}
+
+#[test]
+fn deepseek_probe_isolates_the_selected_key_and_never_echoes_an_upstream_error() {
+    use multi_search_desktop::credential_fixture as credentials;
+    let mut profile = common::Profile::new();
+    set_variables(&mut profile, &[
+        ("DEEPSEEK_API_KEY", "synthetic-deepseek-env"),
+        ("TAVILY_API_KEY", "synthetic-unrelated-env"),
+        ("FIXTURE_DEEPSEEK_PROBE", "1"),
+    ]);
+    let sandbox_cli = profile.root.join(multi_search_desktop::CLI_FILE_NAME);
+    let environment = &profile.environment;
+    credentials::save_for(&environment.variables, "deepseek", "synthetic-deepseek-file").unwrap();
+    let automatic = credentials::run_key_probe(environment, sandbox_cli.clone(), "deepseek", None, None).unwrap();
+    assert_eq!(automatic.result, "auth_failed", "environment Key took priority");
+    assert!(!automatic.message.contains("synthetic-deepseek"));
+    let snapshot = credentials::masked_for(&environment.variables, "deepseek").unwrap().snapshot;
+    let selected = credentials::run_key_probe(environment, sandbox_cli, "deepseek", Some(0), Some(&snapshot)).unwrap();
+    assert_eq!(selected.result, "quota", "only the selected file Key reached the isolated probe");
+    assert!(!selected.message.contains("synthetic-deepseek"));
+}

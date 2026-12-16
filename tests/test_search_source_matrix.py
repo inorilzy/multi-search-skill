@@ -15,6 +15,7 @@ from multi_search_mcp.src.search.search_runner import ALL_SOURCE_NAMES
 MATRIX = [
     ("baidu", "search_baidu"),
     ("brave", "search_brave"),
+    ("deepseek", "search_deepseek"),
     ("exa", "search_exa"),
     ("firecrawl", "search_firecrawl"),
     ("github_code", "search_github_code"),
@@ -59,7 +60,7 @@ def _search(request: dict, keys: dict) -> dict:
 class SearchSourceMatrixTests(unittest.TestCase):
     def test_matrix_covers_every_searchable_source(self):
         self.assertEqual(sorted(name for name, _ in MATRIX), sorted(ALL_SOURCE_NAMES))
-        self.assertEqual(len(MATRIX), 13)
+        self.assertEqual(len(MATRIX), 14)
 
     def test_every_source_reaches_its_own_searcher_with_controlled_fake(self):
         for name, searcher in MATRIX:

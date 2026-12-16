@@ -206,8 +206,8 @@ test('sources page expands nothing on entry and sends no extra status request', 
   });
   await flush();
   assert.equal(root.querySelectorAll('[data-source-row][data-expanded="true"]').length, 0);
-  assert.equal(statusCalls.length, 11, 'one status read per keyed or Cookie provider, including Jina; GitHub channels share one row');
-  assert.equal(new Set(statusCalls).size, 11);
+  assert.equal(statusCalls.length, 12, 'one status read per keyed or Cookie provider, including Jina; GitHub channels share one row');
+  assert.equal(new Set(statusCalls).size, 12);
   assert.equal(statusCalls.filter(source => source.startsWith('github_')).length, 1, 'GitHub credentials are read once');
   mounted.dispose();
   window.close();

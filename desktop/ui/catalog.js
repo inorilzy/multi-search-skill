@@ -18,6 +18,12 @@ export function sourceEntry(name) {
   return SEARCH_SOURCES.find(source => source.name === canonical) || null;
 }
 
+// This billed search API must not be added by bulk selections. A user can
+// still explicitly pick its checkbox or add it to any saved route.
+export function needsExplicitSearchSelection(name) {
+  return canonicalSource(name) === 'deepseek';
+}
+
 export function sourceLabel(name) {
   return sourceEntry(name)?.label || String(name);
 }

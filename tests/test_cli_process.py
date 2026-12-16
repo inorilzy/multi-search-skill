@@ -70,6 +70,23 @@ class ProviderHTTP(urllib.request.BaseHandler):
                 raise urllib.error.HTTPError(request.full_url, 503, "fixture provider unavailable", {}, io.BytesIO(b""))
             hits = [] if query == "empty" else [{"objectID": "42", "title": "Fixture article", "url": "https://93.184.216.34/article", "points": 7}]
             payload = {"hits": hits}
+        elif parsed.hostname == "api.deepseek.com":
+            if request.full_url != "https://api.deepseek.com/v1/tools/search" or request.get_method() != "POST":
+                raise AssertionError("expected the direct DeepSeek Search API")
+            if request.get_header("Authorization") != "Bearer fixture-deepseek-account":
+                raise AssertionError("unexpected DeepSeek authorization")
+            data = json.loads(request.data.decode())
+            query = data["query"]
+            if data != {"query": query, "count": 3, "need_content": False} or not 1 <= len(query) <= 128:
+                raise AssertionError("unexpected DeepSeek search payload")
+            if query == "slow down":
+                raise urllib.error.HTTPError(request.full_url, 429, "rate limited",
+                                             {"Retry-After": "240"}, io.BytesIO(b""))
+            web = {"url": "https://93.184.216.34/article", "title": "DeepSeek document",
+                   "snippet": "short abstract", "summary": "DeepSeek fixture excerpt",
+                   "date": "2026-01-01T00:00:00Z", "rerank_score": 2.4,
+                   "content": "", "site_name": None, "site_icon": None, "authority": 2}
+            payload = {"results": [] if query == "empty" else [web]}
         elif parsed.hostname == "api.exa.ai":
             query = json.loads(request.data.decode())["query"]
             if query == "cooldown":
@@ -118,6 +135,11 @@ from multi_search_mcp.src.support import http
 if os.environ.get("MULTI_SEARCH_ACCEPTANCE_INSTALLED"):
     assert "site-packages" in str(http.__file__), http.__file__
 http._shared_opener.add_handler(ProviderHTTP())
+# Authenticated direct searches use a request-specific no-redirect opener.
+build_safe_opener = http._build_safe_opener
+def fixture_opener(*, extra_handlers=()):
+    return build_safe_opener(extra_handlers=(*extra_handlers, ProviderHTTP()))
+http._build_safe_opener = fixture_opener
 '''
 
 
@@ -415,6 +437,47 @@ class CliProcessTests(unittest.TestCase):
             self.assertNotIn("https://notdocs.example.org/", restricted.stdout)
             self.assertNotIn("https://other.example.org/", restricted.stdout)
             self.assertNotIn(URL, restricted.stdout)
+
+    def test_deepseek_explicit_search_and_fusion_via_cli(self):
+        key = "fixture-deepseek-account"
+        self.environment["DEEPSEEK_API_KEY"] = key
+        args = ("search", "--source", "deepseek", "--count", "3", "--no-fetch")
+        result = self.run_cli(*args, "--", "检索" * 70)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(key, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["diagnostics"]["active_sources"], ["deepseek"])
+        self.assertEqual(payload["scrapes"], [])
+        self.assertTrue(any("128" in n["notice"] for n in payload["notices"]))
+        hit, = payload["results"]
+        self.assertEqual(hit["content"], "DeepSeek fixture excerpt")
+        self.assertFalse(hit["body_available"])
+        self.assertEqual(hit["published_at"], "2026-01-01T00:00:00Z")
+        self.assertEqual(hit["provider_ranks"][0]["native_score"], 2.4)
+        combined = self.run_cli(*args, "--source", "hackernews", "--", "fixture")
+        self.assertEqual(combined.returncode, 0, combined.stderr)
+        fused, = json.loads(combined.stdout)["results"]
+        self.assertEqual(fused["providers"], ["deepseek", "hackernews"])
+        empty = self.run_cli(*args, "--", "empty")
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertEqual(json.loads(empty.stdout)["outcome"], "empty")
+
+    def test_deepseek_missing_key_and_rate_limit_do_not_drop_healthy_sources(self):
+        args = ("search", "--source", "deepseek", "--count", "3", "--no-fetch")
+        missing = self.run_cli(*args, "--", "missing")
+        self.assertEqual(missing.returncode, 1)
+        self.assertEqual(json.loads(missing.stdout)["errors"][0]["error_type"], "missing_key")
+        self.environment["DEEPSEEK_API_KEY"] = "fixture-deepseek-account"
+        limited = self.run_cli(*args, "--source", "hackernews", "--", "slow down")
+        self.assertEqual(limited.returncode, 0, limited.stderr)
+        payload = json.loads(limited.stdout)
+        self.assertEqual(payload["outcome"], "partial")
+        self.assertEqual(payload["results"][0]["providers"], ["hackernews"])
+        self.assertEqual(payload["errors"][0]["error_type"], "rate_limit")
+        retry = self.run_cli(*args, "--", "should be cooling")
+        self.assertEqual(retry.returncode, 1)
+        self.assertEqual(json.loads(retry.stdout)["errors"][0]["error_type"], "rate_limit")
+        self.assertNotIn("fixture-deepseek-account", limited.stdout + limited.stderr + retry.stdout + retry.stderr)
 
     def test_repeated_exa_search_reports_cooldown_instead_of_missing_key(self):
         self.environment["EXA_API_KEY"] = "synthetic-exa-key"

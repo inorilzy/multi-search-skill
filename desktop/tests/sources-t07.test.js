@@ -40,10 +40,10 @@ test('T07: details keep connection tests while summaries read cached usage once'
       assert.match(row.querySelector('[data-status="test"]').textContent, /测试成功/);
     }
   }
-  assert.equal(tested.length, 12);
+  assert.equal(tested.length, 13);
   assert.equal(balanceCalls, 0);
   assert.deepEqual(usageCalls, [[]], 'mount reads cached usage without a refresh argument');
-  assert.equal(root.querySelectorAll('[data-key-count]').length, 13);
+  assert.equal(root.querySelectorAll('[data-key-count]').length, 14);
   assert.equal(rowFor(root, 'brave').querySelector('[data-toggle-label]').textContent, '未启用');
   assert.equal(rowFor(root, 'tavily').querySelector('[data-toggle-label]').textContent, '已启用');
   mounted.dispose(); window.close();
@@ -169,5 +169,45 @@ test('T07: browser login completion updates the row and refreshes credentials wi
   assert.equal(reads, 2, 'initial mount and successful login each read credentials once');
   assert.equal(row.querySelector('[data-login-status]').textContent, '浏览器登录：已登录');
   assert.equal(balanceCalls, 0);
+  mounted.dispose(); window.close();
+});
+
+test('DeepSeek is explicit opt-in; saving a Key does not add it to any route or call the provider', async () => {
+  const { window, root } = setup();
+  const keyLink = 'https://platform.deepseek.com/api_keys';
+  let keys = [];
+  const tests = [];
+  const usageCalls = [];
+  const status = () => overview({ effective_source: keys.length ? 'file' : 'none', file_key_count: keys.length,
+    store: { state: keys.length ? 'present' : 'absent' }, key_application_available: true,
+    key_application_open_supported: true, key_application_url: keyLink });
+  const mounted = await mountSources(root, {
+    ...baseApi(),
+    credentialStatus: async source => source === 'deepseek' ? status() : overview(),
+    credentialRead: async () => ({ value: keys.map(() => '••••••••').join('\n'), snapshot: 'ds' }),
+    credentialAppend: async (source, values) => { assert.equal(source, 'deepseek'); keys.push(...values); return status(); },
+    settingsSave: async () => assert.fail('saving credentials must not modify search routes'),
+    balanceView: async () => assert.fail('DeepSeek provides no balance probe'),
+    usageView: async (...args) => { usageCalls.push(args); return { providers: [] }; },
+    credentialTest: async source => { tests.push(source); return { result: 'success' }; },
+  });
+  const row = rowFor(root, 'deepseek');
+  assert.equal(row.querySelector('[data-toggle-label]').textContent, '按需');
+  assert.equal(row.querySelector('[data-row-refresh-usage]').hidden, true);
+  await open(root, 'deepseek');
+  assert.equal(tests.length, 0);
+  const app = row.querySelector('[data-action="add"]');
+  app.click();
+  row.querySelector('[data-draft-input]').value = 'synthetic-deepseek-secret';
+  row.querySelector('form').dispatchEvent(new window.Event('submit', { cancelable: true }));
+  await flush();
+  assert.deepEqual(keys, ['synthetic-deepseek-secret']);
+  assert.equal(row.querySelector('[data-key-count]').textContent, '1 个 Key');
+  assert.equal(row.querySelector('[data-toggle-label]').textContent, '按需');
+  assert.doesNotMatch(row.textContent, /synthetic-deepseek-secret/);
+  assert.equal(tests.length, 0);
+  assert.ok(usageCalls.every(args => args[1] !== true));
+  row.querySelector('[data-action="test"]').click(); await flush();
+  assert.deepEqual(tests, ['deepseek']);
   mounted.dispose(); window.close();
 });

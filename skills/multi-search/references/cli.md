@@ -129,6 +129,12 @@ list for that request, while globally disabled sources are still filtered.
 Use `--source` when the user names a platform. Replace `'<route-id>'` in the
 example with an id returned by route discovery.
 
+For an explicit DeepSeek web search, use `multi-search search --source deepseek --no-fetch -- '<query>'`.
+This is the billable standalone Search API, not a model tool. It needs a
+`DEEPSEEK_API_KEY` or a `deepseek` entry in the keys file. No built-in route
+(including `all`) adds it automatically. Extra expansions may cost extra.
+Only remove `--no-fetch` if the normal body-fetch chain is wanted.
+
 `--no-fetch` returns fused, ranked candidates only: no page bodies are fetched
 and nothing is written to the body cache; every result still carries a
 `source_id` for a later `fetch`. `--no-state` skips SQLite key rotation, the

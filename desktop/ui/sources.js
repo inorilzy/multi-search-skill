@@ -2,6 +2,7 @@ import { SOURCES, mountCredentialBody, mountProviderAccounts, mountTwitterSessio
 import { createMeter, createAlertBadge } from './meter.js';
 import { showError } from './api.js';
 import { SOURCE_CATALOG } from './source-catalog.js';
+import { needsExplicitSearchSelection } from './catalog.js';
 import { oauthMethodForSource } from './oauth-login.js';
 
 const ENTRIES = [...SOURCES, ...SOURCE_CATALOG.sources
@@ -150,12 +151,18 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     if (!disposed) return loadCache();
   }) || (() => {});
 
+  function isEnabled(rec) {
+    if (!settingsState || !rec.box?.checked) return false;
+    if (!needsExplicitSearchSelection(rec.entry.source)) return true;
+    return settingsState.read_source !== 'cli_env'
+      && !!settingsState.routes?.[settingsState.route]?.sources.includes(rec.entry.source);
+  }
   function applyFilter() {
     const query = search.value.trim().toLowerCase();
     let visible = 0;
     for (const rec of rows.values()) {
       const text = `${rec.entry.label} ${rec.entry.source} ${DESCRIPTIONS[rec.entry.source]}`.toLowerCase();
-      const match = (!query || text.includes(query)) && (filter === 'all' || (filter === 'enabled' ? settingsState && rec.box?.checked : rec.kind === 'absent'));
+      const match = (!query || text.includes(query)) && (filter === 'all' || (filter === 'enabled' ? isEnabled(rec) : rec.kind === 'absent'));
       rec.row.hidden = !match;
       if (match) visible += 1;
     }
@@ -166,7 +173,7 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     const all = [...rows.values()];
     const count = predicate => all.filter(predicate).length;
     const values = {
-      enabled: settingsState ? count(rec => rec.box?.checked) : '—',
+      enabled: settingsState ? count(isEnabled) : '—',
       configured: count(rec => rec.kind === 'configured'),
       error: count(rec => rec.kind === 'error' || rec.test.kind === 'error'),
       absent: count(rec => rec.kind === 'absent'),
@@ -177,7 +184,11 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
   }
   function renderToggle(rec) {
     if (!rec.box) return;
-    rec.row.querySelector('[data-toggle-label]').textContent = settingsState ? rec.box?.checked ? '已启用' : '未启用' : '状态未知';
+    const label = rec.row.querySelector('[data-toggle-label]');
+    if (!settingsState) label.textContent = '状态未知';
+    else if (needsExplicitSearchSelection(rec.entry.source)) {
+      label.textContent = !rec.box.checked ? '已停用' : isEnabled(rec) ? '默认组已选' : '按需';
+    } else label.textContent = rec.box.checked ? '已启用' : '未启用';
     rec.row.classList.toggle('is-off', Boolean(settingsState) && !rec.box.checked);
   }
   function requireSettings(view) {
@@ -305,11 +316,12 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     row.dataset.expanded = 'false';
     row.setAttribute('data-source-row', entry.source);
     const id = esc(entry.source);
+    const optIn = needsExplicitSearchSelection(entry.source);
     row.innerHTML = `<div class="provider-summary" data-row-click><span class="provider-icon" aria-hidden="true">${esc(MARKS[entry.source])}</span>
       <div class="provider-identity"><button type="button" class="provider-name" data-pick="${id}" aria-expanded="false" aria-controls="detail-${id}">${esc(entry.label)}</button>
       <p class="provider-sub"><span class="provider-counts" data-key-count>${entry.keyed ? '读取中' : ''}</span><span class="provider-sep" aria-hidden="true">·</span><span data-row-status data-kind="unknown">读取中</span></p></div>
       <div class="provider-meter" data-provider-meter></div><div class="provider-status"><span data-provider-alert></span></div>
-      ${entry.search === false ? '<span class="provider-toggle provider-note">仅抓取</span>' : `<label class="provider-toggle source-toggle"><input type="checkbox" role="switch" data-toggle="${id}" aria-label="启用 ${esc(entry.label)}" disabled><span class="toggle-track" aria-hidden="true"></span><span class="visually-hidden" data-toggle-label>状态未知</span></label>`}
+      ${entry.search === false ? '<span class="provider-toggle provider-note">仅抓取</span>' : `<label class="provider-toggle source-toggle${optIn ? ' provider-opt-in' : ''}"><input type="checkbox" role="switch" data-toggle="${id}" aria-label="${optIn ? '允许按需使用' : '启用'} ${esc(entry.label)}" disabled><span class="toggle-track" aria-hidden="true"></span><span class="${optIn ? 'provider-note' : 'visually-hidden'}" data-toggle-label>状态未知</span></label>`}
       <button type="button" class="provider-expand" data-expand aria-label="展开 ${esc(entry.label)}" aria-expanded="false" aria-controls="detail-${id}">${icon('chevron')}</button></div>
       <p class="row-error" data-row-error role="alert"></p>
       <div id="detail-${id}" class="provider-details provider-dialog" data-provider-details hidden>
@@ -321,7 +333,7 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
       <div class="provider-dialog-body">
       <div class="dialog-field${entry.keyed ? ' dialog-accounts' : ''}"><span class="dialog-label${entry.keyed ? ' visually-hidden' : ''}">${entry.keyed ? '账号与 Key' : '凭据'}</span><div data-source-detail></div></div>
       <details class="provider-about"><summary>服务商信息</summary><p class="provider-note">${esc(DESCRIPTIONS[entry.source])}</p><p class="provider-note"><span data-key-summary aria-hidden="true">—</span> <span data-key-summary-text>未配置</span>${oauth ? ' · <span data-login-status>浏览器登录：状态未知</span>' : ''}</p></details></div>
-      <footer class="provider-dialog-foot"><p class="provider-note">凭据只保存在本机；测试会向服务商发请求，可能消耗额度。</p><button type="button" class="primary" data-dialog-close>完成</button></footer>
+      <footer class="provider-dialog-foot"><p class="provider-note">${optIn ? '保存 Key 不会启用搜索。按需选择或加入分组后才会使用；测试连接也可能计费。' : '凭据只保存在本机；测试会向服务商发请求，可能消耗额度。'}</p><button type="button" class="primary" data-dialog-close>完成</button></footer>
       </section></div>`;
     const rec = { entry, row, pick: row.querySelector('[data-pick]'), box: row.querySelector('[data-toggle]'), state: row.querySelector('[data-row-status]'), summary: row.querySelector('[data-key-summary]'), summaryText: row.querySelector('[data-key-summary-text]'), result: row.querySelector('[data-row-result]'), refreshUsageButton: row.querySelector('[data-row-refresh-usage]'), testButton: row.querySelector('[data-row-test]'), error: row.querySelector('[data-row-error]'), detail: row.querySelector('[data-source-detail]'), kind: entry.keyed || entry.cookie ? 'unknown' : 'keyless', test: { ...IDLE }, sessionText: '' };
     // Account-only OAuth credentials are not exposed by credential_status. Their login

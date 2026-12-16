@@ -30,7 +30,7 @@ test('runtime module and checked-in JSON are the same catalog', () => {
 test('catalog has one entry per search source and route with stable aliases', () => {
   const names = SEARCH_SOURCES.map(source => source.name);
   assert.deepEqual(names, [
-    'baidu', 'brave', 'parallel', 'tavily', 'exa', 'firecrawl', 'serpapi',
+    'baidu', 'brave', 'parallel', 'tavily', 'exa', 'deepseek', 'firecrawl', 'serpapi',
     'github_repos', 'github_code', 'hackernews', 'stackoverflow', 'sov2ex', 'twitter',
   ]);
   assert.equal(new Set(names).size, names.length);
@@ -46,6 +46,7 @@ test('catalog has one entry per search source and route with stable aliases', ()
   assert.equal(canonicalSource('github-code'), 'github_code');
   for (const route of ROUTES) {
     assert.ok(!routeSources(route.name).includes('github_code'), `${route.name} does not include github_code`);
+    assert.ok(!routeSources(route.name).includes('deepseek'), `${route.name} does not include deepseek`);
   }
   assert.equal(canonicalSource('v2ex'), 'sov2ex');
   assert.equal(canonicalSource('qianfan'), 'baidu');
@@ -71,7 +72,7 @@ test('credentials and settings derive from the same catalog', () => {
   assert.deepEqual(SETTINGS_ROUTES.map(route => route.value), ROUTES.map(route => route.name));
   assert.deepEqual(SOURCE_CATALOG.credential_store_providers, [
     'baidu', 'brave', 'parallel', 'tavily', 'exa', 'firecrawl', 'serpapi', 'github', 'jina',
-    'stackexchange',
+    'stackexchange', 'deepseek',
   ]);
   for (const source of SEARCH_SOURCES) {
     assert.ok(source.label && source.description && source.mark, `${source.name} keeps display metadata`);

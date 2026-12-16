@@ -83,6 +83,7 @@ KEY_ENV_PAIRS = (
     ("EXA_API_KEY", "exa"),
     # Team Management service key: balance-only, never a search key pool.
     ("EXA_SERVICE_KEY", "exa_admin"),
+    ("DEEPSEEK_API_KEY", "deepseek"),
     ("JINA_API_KEY", "jina"),
     ("JINA_KEY", "jina"),
     ("GITHUB_TOKEN", "github"),
@@ -189,7 +190,7 @@ def count_jina_keys(value) -> tuple[int, int]:
 # Environment variables always win so automation can override a saved key.
 CREDENTIAL_STORE_PROVIDERS = (
     "baidu", "brave", "parallel", "tavily", "exa", "firecrawl", "serpapi", "github", "jina",
-    "stackexchange",
+    "stackexchange", "deepseek",
 )
 
 KEYS_DIR_NAME = ".multi-search"

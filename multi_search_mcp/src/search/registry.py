@@ -7,6 +7,7 @@ from .search_runner import (
 )
 from .searchers.baidu import search_baidu
 from .searchers.brave import search_brave
+from .searchers.deepseek import search_deepseek
 from .searchers.exa import search_exa
 from .searchers.firecrawl import search_firecrawl
 from .searchers.github import search_github_code, search_github_repos

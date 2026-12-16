@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.test_isolation import (
+    KEY_ENV_NAMES,
     NetworkGuard,
     NetworkIsolationError,
     active_guard,
@@ -71,6 +72,14 @@ print("isolated defaults ok")
             )
             self.assertEqual(completed.returncode, 0)
             self.assertIn("isolated defaults ok", completed.stdout or "")
+
+    def test_all_provider_environment_credentials_are_stripped(self):
+        from multi_search_mcp.src.state.keys import KEY_ENV_NAMES as PRODUCT_KEY_ENV_NAMES
+
+        self.assertEqual(set(PRODUCT_KEY_ENV_NAMES), set(KEY_ENV_NAMES))
+        with mock.patch.dict(os.environ, dict.fromkeys(PRODUCT_KEY_ENV_NAMES, "synthetic-key")):
+            with isolated_test_environment(source_root=ROOT):
+                self.assertFalse({key for key in PRODUCT_KEY_ENV_NAMES if os.environ.get(key)})
 
     def test_existing_tests_can_inject_synthetic_credentials(self):
         with isolated_test_environment(source_root=ROOT):

@@ -51,9 +51,9 @@ def api_response(hits):
 class SOV2EXSourceNameTests(unittest.TestCase):
     def test_only_sov2ex_is_advertised_as_a_search_source(self):
         advertised = list_sources()
-        # 13 registered sources; the ``all`` route excludes github_code (12).
+        # 14 registered sources; the factory ``all`` route excludes github_code and deepseek (12).
         for names, expected in (
-            (advertised["sources"], 13), (build_provider_registry(), 13), (resolve_route("all"), 12),
+            (advertised["sources"], 14), (build_provider_registry(), 14), (resolve_route("all"), 12),
         ):
             self.assertIn("sov2ex", names)
             self.assertNotIn("v2ex", names)

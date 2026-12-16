@@ -14,6 +14,7 @@ const ALLOWED: &[&str] = &[
     "parallel",
     "tavily",
     "exa",
+    "deepseek",
     "firecrawl",
     "serpapi",
     "github-repos",
@@ -217,7 +218,7 @@ fn file_list_is_reported_without_values() {
 }
 
 #[test]
-fn all_thirteen_source_tests_use_typed_cli_arguments_and_independent_status() {
+fn all_fourteen_source_tests_use_typed_cli_arguments_and_independent_status() {
     for source in ALLOWED.iter().copied().chain(["hackernews", "sov2ex", "twitter"]) {
         let payload = json!({"provider_status": [{"source": source.replace('-', "_"), "status": "ok"}]});
         let (args, outcome) = fixture::source_test(source, &payload).unwrap();
@@ -287,4 +288,21 @@ fn payload_without_per_provider_rows_keeps_the_local_answer() {
     }
     let row = fixture::overview_with_core(&home.vars(), "brave", &doctor).unwrap();
     assert_eq!(row.effective_source, "none");
+}
+
+#[test]
+fn deepseek_credentials_are_stored_and_reported_without_changing_search_settings() {
+    let home = Home::new("deepseek");
+    let row = fixture::save_for(&home.vars(), "deepseek", "synthetic-deepseek-save").unwrap();
+    assert_eq!(home.entry("deepseek"), json!("synthetic-deepseek-save"));
+    assert_eq!(row.key_application_url.as_deref(), Some("https://platform.deepseek.com/api_keys"));
+    assert_eq!(row.effective_source, "file");
+    assert!(!serde_json::to_string(&row).unwrap().contains("synthetic-deepseek-save"));
+    assert!(!home.0.join(".multi-search/config.sqlite").exists());
+    let doctor = json!({"key_sources": {
+        "deepseek": {"effective_source":"env", "env_vars_set":["DEEPSEEK_API_KEY"], "file_key_count":1}
+    }});
+    let overview = fixture::overview_with_core(&home.vars(), "deepseek", &doctor).unwrap();
+    assert_eq!(overview.env_var.as_deref(), Some("DEEPSEEK_API_KEY"));
+    assert_eq!(overview.effective_source, "env");
 }

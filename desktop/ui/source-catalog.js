@@ -10,7 +10,8 @@ export const SOURCE_CATALOG = {
     "serpapi",
     "github",
     "jina",
-    "stackexchange"
+    "stackexchange",
+    "deepseek"
   ],
   "env": {
     "alias_priority": "last_non_empty_wins",
@@ -23,6 +24,9 @@ export const SOURCE_CATALOG = {
       "brave": [
         "BRAVE_SEARCH_API_KEY",
         "BRAVE_API_KEY"
+      ],
+      "deepseek": [
+        "DEEPSEEK_API_KEY"
       ],
       "exa": [
         "EXA_API_KEY"
@@ -347,6 +351,25 @@ export const SOURCE_CATALOG = {
         "jina"
       ],
       "search_sources": []
+    },
+    {
+      "auth_methods": [
+        {
+          "credential": "deepseek",
+          "label": "API Key",
+          "purpose": "search_key",
+          "type": "api"
+        }
+      ],
+      "balance_note": "不自动查询余额；可在 DeepSeek 开放平台查看。",
+      "balance_supported": false,
+      "id": "deepseek",
+      "key_provider": "deepseek",
+      "label": "DeepSeek",
+      "scrape_channels": [],
+      "search_sources": [
+        "deepseek"
+      ]
     }
   ],
   "routes": [
@@ -552,6 +575,26 @@ export const SOURCE_CATALOG = {
         "fast",
         "all"
       ],
+      "searchable": true
+    },
+    {
+      "aliases": [],
+      "cookie": false,
+      "description": "DeepSeek 网页搜索 API；只在明确选择或加入自定义分组时使用。",
+      "env": [
+        "DEEPSEEK_API_KEY"
+      ],
+      "key_optional": false,
+      "key_provider": "deepseek",
+      "keyed": true,
+      "kind": "searcher",
+      "label": "DeepSeek",
+      "mark": "DS",
+      "max_count": 50,
+      "name": "deepseek",
+      "plugin": "deepseek",
+      "public_name": "deepseek",
+      "routes": [],
       "searchable": true
     },
     {

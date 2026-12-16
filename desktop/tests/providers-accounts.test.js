@@ -66,6 +66,16 @@ async function setup({ source = 'tavily', groups, keys = [], overrides = {} } = 
 
 const groupFor = (ctx, id) => ctx.row.querySelector(`[data-account-id="${id}"]`);
 
+// Fingerprints use asynchronous Web Crypto. Wait for the rendered save result,
+// not a fixed number of timer ticks, especially under parallel CI load.
+async function waitForSave(done) {
+  const deadline = Date.now() + 2_000;
+  while (!done()) {
+    if (Date.now() >= deadline) assert.fail('provider save did not finish');
+    await flush();
+  }
+}
+
 test('opening a provider reuses the page account view for every account editor', async () => {
   const ctx = await setup({ groups: [account('default', '默认账号', ['tvly-one']), account('acc_A', 'A', ['tvly-two']),
     account('acc_B', 'B', ['tvly-three'])], keys: ['tvly-one', 'tvly-two', 'tvly-three'] });
@@ -197,7 +207,8 @@ test('T07 accounts: append assigns the new fingerprint to the selected account a
   const group = groupFor(ctx, 'acc_C');
   group.querySelector('[data-action="add"]').click();
   group.querySelector('[data-draft-input]').value = 'synthetic-new';
-  group.querySelector('[data-save-form]').dispatchEvent(new ctx.window.Event('submit', { cancelable: true })); await flush();
+  group.querySelector('[data-save-form]').dispatchEvent(new ctx.window.Event('submit', { cancelable: true }));
+  await waitForSave(() => groupFor(ctx, 'acc_C')?.querySelector('[data-key-fingerprint]'));
   assert.deepEqual(ctx.calls.find(call => call[0] === 'append'), ['append', 'tavily', ['synthetic-new']]);
   assert.deepEqual(ctx.calls.find(call => call[0] === 'move'), ['move', 'tavily', fingerprint('synthetic-new'), 'acc_C']);
   assert.equal(groupFor(ctx, 'acc_C').querySelector('.key-label').textContent, 'Key 1');
@@ -289,7 +300,8 @@ test('T07 accounts: failed assignment reports saved keys, clears drafts and neve
   const group = groupFor(ctx, 'acc_C');
   group.querySelector('[data-action="add"]').click();
   group.querySelector('[data-draft-input]').value = 'synthetic-new';
-  group.querySelector('[data-save-form]').dispatchEvent(new ctx.window.Event('submit', { cancelable: true })); await flush();
+  group.querySelector('[data-save-form]').dispatchEvent(new ctx.window.Event('submit', { cancelable: true }));
+  await waitForSave(() => ctx.row.querySelector('[data-account-error]')?.textContent.includes('归属更新失败'));
   assert.match(ctx.row.querySelector('[data-account-error]').textContent, /Key 已保存.*归属更新失败/);
   assert.equal(groupFor(ctx, 'acc_C').querySelector('[data-draft-input]'), null);
   assert.equal(groupFor(ctx, 'default').querySelectorAll('[data-saved-index]').length, 2);
@@ -402,15 +414,16 @@ test('account list labels never expose fingerprints, internal login identities o
   ctx.close();
 });
 
-test('standalone keys stay available beside empty named accounts and can save without assigning an account', async () => {
-  const ctx = await setup({ groups: [account('default', '默认账号'), account('acc_Work', '工作账号')] });
+for (const source of ['tavily', 'deepseek']) test(source + ': standalone keys can save beside empty named accounts without assigning an account', async () => {
+  const ctx = await setup({ source, groups: [account('default', '默认账号'), account('acc_Work', '工作账号')] });
   await ctx.open();
   const standalone = groupFor(ctx, 'default');
   assert.equal(standalone.querySelector('[data-saved-empty]').hidden, true);
   standalone.querySelector('[data-action="add"]').click();
   standalone.querySelector('[data-draft-input]').value = 'synthetic-standalone';
-  standalone.querySelector('[data-save-form]').dispatchEvent(new ctx.window.Event('submit', { cancelable: true })); await flush();
-  assert.deepEqual(ctx.calls.find(call => call[0] === 'append'), ['append', 'tavily', ['synthetic-standalone']]);
+  standalone.querySelector('[data-save-form]').dispatchEvent(new ctx.window.Event('submit', { cancelable: true }));
+  await waitForSave(() => groupFor(ctx, 'default')?.querySelector('.key-row'));
+  assert.deepEqual(ctx.calls.find(call => call[0] === 'append'), ['append', source, ['synthetic-standalone']]);
   assert.equal(ctx.calls.some(call => call[0] === 'move'), false);
   assert.equal(groupFor(ctx, 'default').querySelectorAll('.key-row').length, 1);
   assert.equal(groupFor(ctx, 'acc_Work').querySelectorAll('.key-row').length, 0);

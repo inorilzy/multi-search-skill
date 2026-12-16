@@ -1044,3 +1044,26 @@ test('the finishing reply of a previous round cannot clear the next round start 
   assert.equal(starts, 2, 'the late reply did not allow a third concurrent start');
   page.dispose(); window.close();
 });
+
+test('DeepSeek is a labeled on-demand destination but not selected by default', async () => {
+  const window = new Window(); const root = window.document.createElement('main');
+  window.document.body.append(root);
+  const requests = [];
+  const ready = { status: 'ready' };
+  const api = {
+    detect: async () => ({ app: ready, user: ready, execution: ready }),
+    start: async request => { requests.push(request); return 1; },
+    poll: async () => ({ id: 1, status: 'success', payload: { results: [] }, error: '' }),
+  };
+  const mounted = await mountDiagnostics(root, api, { pollInterval: 1 });
+  assert.equal(requests.length, 0);
+  const field = root.querySelector('[data-field="sources"]');
+  assert.equal(field.value, '');
+  assert.match(field.querySelector('option[value="deepseek"]').textContent, /DeepSeek.*计费/);
+  root.querySelector('[data-field="query"]').value = 'synthetic search';
+  field.value = 'deepseek';
+  root.querySelector('[data-action="search"]').click();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(requests[0].sources, ['deepseek']);
+  mounted.dispose(); window.close();
+});

@@ -74,6 +74,7 @@
 | tavily | `answer`、`results[].title/url/content/raw_content` | 是 | 是 | 是 | 是 | `search_depth=basic`、basic answer、`include_raw_content=false` | 统一获取 | 快速、专家 | `content` 是摘要；`raw_content` 是正文能力，公共召回阶段不请求。 |
 | exa | `results[].title/url/highlights/text/summary`、Contents API `text/highlights/summary` | 否 | 是 | 是 | 是 | `type=auto`、highlights | 统一获取 | 快速、专家、发现 | highlights 作为摘要；全文通过排序后的抓取流程获取。 |
 | brave | `web.results[].title/url/description/extra_snippets` | 否 | 是 | 是 | 否 | 启用 `extra_snippets` | 统一获取 | 发现、专家 | `description` 和 `extra_snippets` 都是摘要/片段，不是正文。 |
+| deepseek | `results[].title/url/summary/snippet/date/rerank_score` | 否 | 是 | 是 | 是 | `need_content=false` | 统一获取 | 仅显式选择 | [独立 Search API](https://api-docs.deepseek.com/zh-cn/api/search/)，`summary` 是网页摘要，不是模型回答。 |
 | parallel | `results[].title/url/publish_date/excerpts` | 否 | 是 | 是 | 否 | 固定 Search API `mode=fast` | 统一获取 | 默认、发现、专家 | `excerpts` 是压缩摘录，不是完整正文；使用 GA `/v1/search`。 |
 | serpapi | `organic_results[].title/link/snippet`、`knowledge_graph.description` | 有时 | 是 | 是 | 否 | 使用配置的 engine | 统一获取 | 快速、新闻、发现 | `link` 归一到 `url`，`snippet` 归一到摘要；Knowledge Graph 可形成 `summary`。 |
 | firecrawl | `web[].title/url/description/snippet`、`markdown` with `scrapeOptions` | 否 | 是 | 是 | 是 | Search 不携带 `scrapeOptions` | 统一获取 | 专家、域名搜索 | 搜索只请求候选；全文通过后续抓取获取。 |
@@ -116,7 +117,7 @@
 | `social` | `twitter` | 15 | 社交反馈、用户评价、讨论热度。 |
 | `dev` | `github_repos`, `stackoverflow`, `hackernews` | 15 | 技术资料、项目、实现方案搜索。默认不要混入纯社交源。 |
 
-当前共注册 13 个搜索源，`all` 包含其中 12 个；`github_code` 不属于任何内置路由，需在设置页加入路由或用 `sources=["github_code"]` 指定。单 provider 调用不再放进 `ROUTE_PROFILES`，统一走 `sources` 参数，例如 `sources=["brave"]`、`sources=["github"]` 或 `sources=["sov2ex"]`。
+当前共注册 14 个搜索源，`all` 包含其中 12 个；`github_code` 和 `deepseek` 不属于任何内置路由，需在设置页加入分组或用 `sources` 显式指定。单 provider 调用不再放进 `ROUTE_PROFILES`，统一走 `sources` 参数，例如 `sources=["brave"]`、`sources=["github"]` 或 `sources=["sov2ex"]`。
 
 上表同时适用于 `search_web` 与 `multi_search`。`count` 仅控制每源召回；`scrape_top` / `scrape_per_source` 等失效键已从请求移除；旧配置中的同名键会被忽略并给出弃用警告。
 

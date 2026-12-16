@@ -4,7 +4,7 @@ import { showError } from './api.js';
 // 本页面不复制内置表，只提交改动的字段。
 
 import { SOURCES } from './credentials.js';
-import { ROUTES as CATALOG_ROUTES } from './catalog.js';
+import { ROUTES as CATALOG_ROUTES, needsExplicitSearchSelection } from './catalog.js';
 
 // 搜索源与路由的名字来自同一份生成目录（catalog.py），因此这里不再通过 IPC 另取一份清单。
 export const SETTINGS_SOURCES = SOURCES.map(({ source, label }) => ({ source, label }));
@@ -327,6 +327,12 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
       const name = doc.createElement('span');
       name.textContent = entry.label;
       label.append(box, name);
+      if (needsExplicitSearchSelection(entry.source)) {
+        const note = doc.createElement('small');
+        note.textContent = '按需';
+        note.title = '需要单独勾选；搜索请求可能计费';
+        label.append(note);
+      }
       if (disabledSources.has(entry.source)) {
         const note = doc.createElement('small');
         note.textContent = '全局停用';
@@ -337,17 +343,21 @@ export async function mountSettings(root, api, { number = '05' } = {}) {
     }
     const count = panel.querySelector('[data-source-count]');
     const sourceBoxes = () => [...panel.querySelectorAll('[data-route-source]')];
+    const bulkBoxes = () => sourceBoxes().filter(box => !needsExplicitSearchSelection(box.value));
     const syncSourcePicker = () => {
       const boxes = sourceBoxes();
       const checked = boxes.filter(box => box.checked).length;
       count.textContent = `已选 ${checked} / ${boxes.length}`;
-      panel.querySelector('[data-source-action="all"]').disabled = checked === boxes.length;
+      panel.querySelector('[data-source-action="all"]').disabled = bulkBoxes().every(box => box.checked);
       panel.querySelector('[data-source-action="none"]').disabled = checked === 0;
     };
     for (const tool of panel.querySelectorAll('[data-source-action]')) {
       tool.addEventListener('click', () => {
         const select = tool.dataset.sourceAction;
-        for (const box of sourceBoxes()) box.checked = select === 'all' ? true : select === 'none' ? false : !box.checked;
+        // Never opt in to a separately billed destination through 全选/反选.
+        for (const box of select === 'none' ? sourceBoxes() : bulkBoxes()) {
+          box.checked = select === 'all' ? true : select === 'none' ? false : !box.checked;
+        }
         markEditorDirty();
         syncSourcePicker();
       });

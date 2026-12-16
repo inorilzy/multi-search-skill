@@ -44,7 +44,8 @@ test('startup and every ten minutes refresh only configured balance providers, i
   const calls = [];
   let saved = false;
   const rows = [provider(), provider('exa', { accounts: [] }), provider('empty', { accounts: [] }),
-    provider('baidu', { balance_supported: false }), provider('later', { accounts: [] })];
+    provider('baidu', { balance_supported: false }), provider('deepseek', { balance_supported: false }),
+    provider('later', { accounts: [] })];
   const api = {
     usageView: async (id, refresh) => {
       calls.push([id, refresh]);

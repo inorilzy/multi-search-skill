@@ -210,7 +210,7 @@ class CatalogCoreParityTests(unittest.TestCase):
             keyed,
             {
                 "baidu", "brave", "parallel", "tavily", "exa", "firecrawl", "serpapi", "github_repos",
-                "github_code", "jina", "stackoverflow",
+                "github_code", "jina", "stackoverflow", "deepseek",
             },
         )
         # Optional key: Stack Exchange works anonymously; a key only raises the quota.

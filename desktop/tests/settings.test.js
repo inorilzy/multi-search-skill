@@ -100,7 +100,7 @@ test('the CLI source list uses canonical underscore names', async () => {
   const { window, root } = setup();
   await mountSettings(root, ({ settingsView: async () => view() }));
   const names = SETTINGS_SOURCES.map(source => source.source);
-  assert.equal(names.length, 13);
+  assert.equal(names.length, 14);
   assert.ok(names.every(name => !name.includes('-')));
   assert.ok(names.includes('github_repos'));
   assert.ok(names.includes('github_code'));
@@ -643,25 +643,30 @@ test('the refresh-discard confirmation focuses the safe choice and Escape keeps 
   window.close();
 });
 
-test('bulk source buttons flip every checkbox and keep the applied-count honest', async () => {
+test('bulk source buttons never opt in to DeepSeek and keep the applied-count honest', async () => {
   const { window, root } = setup();
   await mountSettings(root, ({ settingsView: async () => view() }));
   const editor = await openNew(root);
   const boxes = () => [...editor.querySelectorAll('[data-route-source]')];
   const tool = name => editor.querySelector(`[data-source-action="${name}"]`);
   const count = () => editor.querySelector('[data-source-count]').textContent;
-  assert.equal(count(), '已选 0 / 13');
+  assert.equal(count(), '已选 0 / 14');
   assert.equal(tool('none').disabled, true, 'nothing to clear yet');
   tool('all').click();
   assert.equal(boxes().filter(box => box.checked).length, 13);
-  assert.equal(count(), '已选 13 / 13');
-  assert.equal(tool('all').disabled, true, 'every source is already selected');
+  assert.equal(count(), '已选 13 / 14');
+  assert.equal(tool('all').disabled, true, 'every bulk-eligible source is already selected');
+  assert.equal(boxes().find(box => box.value === 'deepseek').checked, false);
   tool('none').click();
   assert.equal(boxes().filter(box => box.checked).length, 0);
-  assert.equal(count(), '已选 0 / 13');
+  assert.equal(count(), '已选 0 / 14');
   tool('invert').click();
   assert.equal(boxes().filter(box => box.checked).length, 13);
-  assert.equal(count(), '已选 13 / 13');
+  assert.equal(count(), '已选 13 / 14');
+  const deepseek = boxes().find(box => box.value === 'deepseek');
+  assert.equal(deepseek.checked, false, '反选 must not opt in either');
+  deepseek.click();
+  assert.equal(count(), '已选 14 / 14');
   window.close();
 });
 
@@ -1073,4 +1078,22 @@ test('reverting while saving submits original values against the new receipt', a
   assert.equal(persisted.timeout, 60);
   assert.equal(persisted.max_results_per_site, 3);
   assert.equal(root.querySelector('[data-status="save"]').textContent, '已保存。');
+});
+
+test('a user can manually include DeepSeek in a new route without changing built-ins', async () => {
+  const { window, root } = setup();
+  let sent;
+  await mountSettings(root, {
+    settingsView: async () => view(),
+    settingsSave: async input => { sent = input; return savedView(input); },
+  });
+  const editor = await openNew(root);
+  editor.querySelector('[data-edit="id"]').value = 'research_ds';
+  editor.querySelector('[data-edit="label"]').value = 'DeepSeek 专用';
+  chooseSource(editor, 'deepseek');
+  editor.querySelector('[data-action="apply-route"]').click();
+  submit(window, root);
+  await flush();
+  assert.deepEqual(sent.routes.research_ds.sources, ['deepseek']);
+  for (const id of Object.keys(BUILTINS)) assert.deepEqual(sent.routes[id], BUILTINS[id]);
 });

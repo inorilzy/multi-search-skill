@@ -429,6 +429,17 @@ pub mod credential_fixture {
     pub fn test_args(query: &str) -> Vec<String> {
         credential_commands::test_args(query, &tavily())
     }
+    pub fn run_key_probe(
+        environment: &crate::RuntimeEnvironment,
+        cli: std::path::PathBuf,
+        source: &str,
+        index: Option<usize>,
+        expected: Option<&str>,
+    ) -> Result<TestOutcome, String> {
+        let entry = credential_commands::resolve_test_source(source)?;
+        let manager = credential_commands::CredentialManager { environment };
+        manager.test_key(cli, &entry, "synthetic connectivity", index, expected)
+    }
     pub fn source_test(source: &str, payload: &Value) -> Result<(Vec<String>, TestOutcome), String> {
         let entry = credential_commands::resolve_test_source(source)?;
         Ok((
