@@ -25,7 +25,7 @@ from multi_search_mcp.src.support import backends
 
 SEARCH_ORDER = (
     "brave", "parallel", "baidu", "tavily", "exa", "serpapi", "firecrawl",
-    "sov2ex", "github_repos", "github_code", "hackernews", "stackoverflow", "twitter",
+    "sov2ex", "github_repos", "github_code", "hackernews", "stackoverflow", "twitter", "deepseek",
 )
 CHANNEL_ORDER = ("jina_key", "jina_anon", "exa", "tavily", "firecrawl_key", "firecrawl_anon")
 
@@ -37,7 +37,7 @@ class PluginRegistryTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(set(ids), {
             "baidu", "brave", "parallel", "tavily", "exa", "firecrawl", "serpapi",
-            "github", "hackernews", "stackexchange", "sov2ex", "twitter", "jina",
+            "github", "hackernews", "stackexchange", "sov2ex", "twitter", "jina", "deepseek",
         })
         for plugin in plugins:
             self.assertIs(get_plugin(plugin.id), plugin)
@@ -105,6 +105,7 @@ class PluginRegistryTests(unittest.TestCase):
             "hackernews": ("hackernews", None, False, 20, "missing API key"),
             "stackoverflow": ("stackoverflow", "stackexchange", False, 20, "missing API key"),
             "twitter": ("twitter", None, False, 20, "missing API key"),
+            "deepseek": ("deepseek", "deepseek", True, 20, "missing DEEPSEEK_API_KEY"),
         }
         for name, spec in providers.items():
             with self.subTest(source=name):

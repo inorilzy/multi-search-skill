@@ -47,15 +47,15 @@ class RemovedRedditTests(unittest.TestCase):
 
 
 class RemovedFilteredSourceTests(unittest.TestCase):
-    # The ``all`` route has 12 sources; github_code is registered (13 total)
-    # but belongs to no built-in route.
+    # The factory ``all`` route still has 12 sources; github_code and deepseek
+    # belong to no built-in route by default.
     ALL_ROUTE_SOURCES = {
         "baidu", "brave", "exa", "firecrawl", "parallel", "serpapi", "tavily",
         "github_repos", "hackernews", "stackoverflow", "twitter", "sov2ex",
     }
-    SEARCH_SOURCES = ALL_ROUTE_SOURCES | {"github_code"}
+    SEARCH_SOURCES = ALL_ROUTE_SOURCES | {"github_code", "deepseek"}
 
-    def test_registry_and_advertised_sources_match_current_thirteen(self):
+    def test_registry_and_advertised_sources_match_registered_sources(self):
         self.assertEqual(set(build_provider_registry()), self.SEARCH_SOURCES)
         self.assertEqual(ALL_SOURCE_NAMES, self.SEARCH_SOURCES)
         searchable = {

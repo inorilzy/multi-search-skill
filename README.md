@@ -146,7 +146,7 @@ CLI 是薄入口，agent 按 `skills/multi-search/SKILL.md` 选择工作流；�
 
 ## 搜索源、注册和免费额度
 
-当前注册 13 个搜索源；`all` 路由包含其中 12 个，`github_code`（GitHub 代码搜索）不在任何内置路由中，需在桌面端设置页加入自定义路由或用 `sources=["github_code"]` 显式指定。Jina 仅负责抓取正文，不计入搜索源。
+当前注册 14 个搜索源；`all` 路由包含其中 12 个。`github_code`（GitHub 代码搜索）与 `deepseek`（DeepSeek 网页搜索）需显式选择或加入分组，不在任何出厂路由中。Jina 仅负责抓取正文，不计入搜索源。
 
 源的名称、路由、别名、展示文案和环境变量名只由 Core 的 `multi_search_mcp/src/search/catalog.py` 维护。`multi-search sources --format json` 输出这份目录；桌面端构建时通过 `scripts/export_source_catalog.py` 生成并读取同一份目录，不再各自手抄。
 
@@ -158,6 +158,7 @@ CLI 是薄入口，agent 按 `skills/multi-search/SKILL.md` 选择工作流；�
 | Parallel Search | 语义 Web 搜索 + LLM 优化 excerpts | https://platform.parallel.ai/ | 使用 GA `/v1/search`；按请求计费，详见 [本地接入说明](docs/parallel/search.md) | 20 |
 | Baidu AI Search | 中文 Web 搜索 + AI summary + 引用摘要 | https://cloud.baidu.com/product-s/qianfan_home | 千帆 / AppBuilder API；需要 `BAIDU_QIANFAN_API_KEY` 等 | 50 |
 | Tavily | Web 搜索 + answer，可带 raw markdown，也是抓取后端 | https://tavily.com | 约 1,000 次/月；邮箱注册 | 20 |
+| DeepSeek Search | 关键词网页检索，返回网页链接、摘要和发布时间 | [开放平台](https://platform.deepseek.com/api_keys) | 独立 Search API，按成功且非空的请求计费；仅按需启用 | 50 |
 | Exa | 搜索 + `contents.text`，也是抓取后端 | https://exa.ai | 约 1,000 次/月；邮箱注册 | 100 |
 | Firecrawl | Web metadata search；抓取 backend | https://firecrawl.dev | 搜索仍需要 API key；`/v2/scrape` 无 key 可匿名使用但有 IP 级免费日额度，配置 key 后额度和限流更高 | 100 |
 | SerpAPI Google Light | Google SERP | https://serpapi.com/users/sign_up?plan=free | 250 次/月；`google_light` 默认更省 | 100 |
@@ -177,6 +178,18 @@ CLI 是薄入口，agent 按 `skills/multi-search/SKILL.md` 选择工作流；�
 
 `route` 决定**搜哪些源**。`search_web` 与 `multi_search` 对所有 route 都先按 RRF 排序，最终取前 15 条并获取正文。
 
+### 只用 DeepSeek 搜网页
+
+在桌面端 **04 服务商 → DeepSeek** 配置 API Key，再到 **06 搜索设置** 把它加进需要的分组。也可以通过 `DEEPSEEK_API_KEY` 或 `~/.multi-search/keys.json` 的 `deepseek` 配置。**保存 Key 不会自动改动分组**，只想试一次可直接指定源：
+
+```bash
+multi-search search --source deepseek --no-fetch -- 'site:api-docs.deepseek.com 网页搜索'
+```
+
+这是 [独立 Search API](https://api-docs.deepseek.com/zh-cn/api/search/)，不是聊天模型的联网工具，无需选择模型。搜索只向 `https://api.deepseek.com/v1/tools/search` 发送搜索词、条数（默认 10，上限 50）和 `need_content: false`，不额外传原问题或定位 IP。每条查询最长 128 个 Unicode 字符，超出会截断并提示。摘要不是全文，原生评分只作为 `provider_ranks[].native_score` 展示，不替代 RRF 或模型重排。
+
+按[官方计费说明](https://api-docs.deepseek.com/zh-cn/guides/search/)，每 1,000 次 HTTP 200 且结果非空的独立搜索收费 5 元，返回条数不影响单价。`--expand` 会增加查询次数。去掉 `--no-fetch` 后，入选网页仍走现有抓取链，可能向其他抓取服务发送网址并产生额外费用；本接入不调用 DeepSeek Fetch，也不会自动查询余额。
+
 ### `route`（搜哪些源 / 场景）
 
 | Route | Sources | 适合场景 |
@@ -185,7 +198,7 @@ CLI 是薄入口，agent 按 `skills/multi-search/SKILL.md` 选择工作流；�
 | `fast` | Baidu + Tavily + Firecrawl + Exa | 较小的搜索源集合；排序后同样获取正文 |
 | `social` | Twitter/X | 看社交反馈、口碑、讨论 |
 | `dev` | Stack Overflow + GitHub Repos + Hacker News | 技术问题、仓库、工程讨论 |
-| `all` | default + social + dev + sov2ex（12 源，不含 `github_code`） | 尽可能广的 API 召回 |
+| `all` | default + social + dev + sov2ex（12 源，不含 `github_code` 和 `deepseek`） | 尽可能广的 API 召回 |
 | 指定源 | 通过 `sources` 参数，例如 `sources=["brave"]`、`sources=["github"]` | 绕过 route，直接指定一个或多个源 |
 
 搜索自动返回正文预览；Agent 选读来源后用 `fetch_source(full_content=True)` 获取已取得全文，`read_source` 用于定向查证缓存片段。已有 URL 无需搜索，直接用 `fetch_source` / `scrape_url`。
@@ -221,6 +234,7 @@ Key 有两个来源，CLI、`doctor` 和桌面端使用同一套判定：
   "brave": "BSAxxxx",
   "parallel": ["parallel-key1", "parallel-key2"],
   "baidu": "qianfan-or-appbuilder-key",
+  "deepseek": "deepseek-api-key",
   "tavily": ["tvly-key1", "tvly-key2"],
   "exa": ["exa-key1", "exa-key2"],
   "jina": [
@@ -246,6 +260,7 @@ BAIDU_QIANFAN_API_KEY / QIANFAN_API_KEY / APPBUILDER_API_KEY
 TAVILY_API_KEY
 EXA_API_KEY
 EXA_SERVICE_KEY
+DEEPSEEK_API_KEY
 JINA_API_KEY / JINA_KEY
 GITHUB_TOKEN / GH_TOKEN
 STACKEXCHANGE_KEY
@@ -292,6 +307,7 @@ python -m multi_search_mcp.src.state.mark_exhausted <jina-key>
 |---|---|---|---|
 | Brave Search | `brave` | 支持 | 登录控制台后读取 Search 套餐的本月真实费用和请求数；登录不可用时退回搜索响应记录，免费额度明确标注「本机估算」。估算按 UTC 自然月累计成功搜索；升级前仅有本地日期的旧记录只能近似换算。 |
 | Parallel | `parallel` | 支持 | Account API 的账户美元余额；需先用 `login parallel --method oauth` 设备码登录（`parallel_account`），`will_invoice=true` 时注明后付费。 |
+| DeepSeek | `deepseek` | 未接入 | 只做独立网页检索，余额在开放平台查看。 |
 | 百度千帆 | `baidu` | 不支持 | 搜索 Key 无余额接口，免费额度无查询接口，现金余额需 AK/SK。 |
 | Tavily | `tavily` | 支持 | Key 级与账户级 credits；桌面端以共享账户余额展示，Key 上仅保留独立限制与用量；接口限 10 次/10 分钟，缓存 600 秒。 |
 | Exa | `exa` | 支持 | 网页登录后读取 dashboard 团队美元余额；也支持开通 Team Management API 后配置的 `exa_admin` 管理 Key（`EXA_SERVICE_KEY`），管理 Key 优先。 |
@@ -394,7 +410,7 @@ flowchart LR
 - 默认链中：Key 通道（`jina_key`、`exa`、`tavily`、`firecrawl_key`）没有可用 key 时运行时跳过；配置了 Firecrawl key 但全部不可用时 `firecrawl_key` 明确报「Key 均不可用」，再交给后面的 `firecrawl_anon`。Firecrawl `/v2/scrape` 匿名通道是 IP 级免费日额度，且匿名并发很低（实测会返回 `CONCURRENCY_QUEUE_TIMEOUT`），所以默认排在最后。抓取知乎 URL 时仍会过滤“荒原页 / 登录墙”假正文。
 - Jina、Parallel、Exa、Tavily、Firecrawl 等带 key 的 provider/backend 走 SQLite key state：invalid 失败累加 strikes，无既存强状态时前两次进入 `transient_invalid`（15 分钟冷却），第三次升级为 `invalid`。invalid / rate_limit 失败保留已有 invalid、quota_exhausted、disabled；quota_exhausted 失败保留已有 invalid、disabled。rate_limit / quota_exhausted 清零 strikes；timeout/network/未分类失败只记录失败，不改状态、期限或 strikes；target 不写健康结果。success 受 `started_at` 因果门控：迟到成功不清除请求开始后新写入的状态与 strikes。`keys reset` 重置运行态但不解除 `manually_disabled`；当前没有专用的解除手动禁用命令。冷却默认 15 分钟，quota 恢复期默认 24 小时，期限到期只允许重试，不自动改写 status。从未使用过的 key 优先，其次按最久未用（LRU）；`reserve()` 在写事务内复核健康、选取候选并更新使用计数，不是独占租约。精确状态转换见 [术语表](docs/glossary.md#5-key-与状态)。
 - **搜索源错误按服务商文档分类。** 各适配器读取错误响应体和 `Retry-After` 等重置头，分为 key 无效、额度用完、限流、功能或套餐不支持（key 本身没问题，不轮换、不降级）和目标页失败。限流冷却优先使用服务商给的等待时间，没有时才用默认 15 分钟。Stack Exchange 返回 `backoff` 时，冷却记录写入 `~/.multi-search/provider-backoff.json`，跨进程生效，冷却期内直接跳过这个源。
-- **查询长度按服务商上限截断**（Brave 600 字符 / 75 词，Firecrawl 500 字符，GitHub 256 字符 / 5 个运算符），截断时在该源状态里记一条说明。SerpAPI 只请求第一页（最多 10 条），各源都是一次请求取够，不翻页。
+- **查询长度按服务商上限截断**（Brave 600 字符 / 75 词，Firecrawl 500 字符，DeepSeek 128 个 Unicode 字符，GitHub 256 字符 / 5 个运算符），截断时在该源状态里记一条说明。SerpAPI 只请求第一页（最多 10 条），各源都是一次请求取够，不翻页。
 - 每个候选 URL 只走一次完整 fallback 链；失败或 `scrape_timeout` 后记录 Errors，不自动补位。
 - GitHub repo 根 URL 保持原地址，由抓取后端解析仓库页面；不猜测 README 的文件名或位置。
 

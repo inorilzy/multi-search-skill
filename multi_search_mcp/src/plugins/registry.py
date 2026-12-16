@@ -3,6 +3,7 @@ from .base import PlatformScraperSpec, ProviderPlugin, ScrapeBackendSpec
 from .builtin import (
     baidu,
     brave,
+    deepseek,
     exa,
     firecrawl,
     github,
@@ -26,7 +27,7 @@ def builtin_plugins() -> tuple[ProviderPlugin, ...]:
     return (
         brave.PLUGIN, parallel.PLUGIN, baidu.PLUGIN, tavily.PLUGIN, exa.PLUGIN,
         serpapi.PLUGIN, firecrawl.PLUGIN, sov2ex.PLUGIN, github.PLUGIN,
-        hackernews.PLUGIN, stackexchange.PLUGIN, twitter.PLUGIN, jina.PLUGIN,
+        hackernews.PLUGIN, stackexchange.PLUGIN, twitter.PLUGIN, jina.PLUGIN, deepseek.PLUGIN,
     )
 
 
