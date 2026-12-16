@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+from .scrape.service import configured_scrape_backends
 from .search.query_plan import build_query_plan
 from .search.query_policy import QueryFusionPolicy
 from .search.resolve import SearchPlanRequest, resolve_search_plan
@@ -25,10 +26,7 @@ from .support.config import CONFIG_SCHEMA_VERSION, config_list, load_config, res
 from .support.secrets import scrub_secrets
 
 
-# Settings-database protocol handshake checked by the desktop
-# (``credential_commands::supports_storage``). The identifier is kept stable for
-# that check; ``config.sqlite`` now holds only the ``settings`` record, and API
-# keys live in ``~/.multi-search/keys.json``.
+# Stable desktop handshake. Only settings live in config.sqlite; keys are in keys.json.
 CONFIG_STORAGE_BACKEND = "keys-file"
 
 
@@ -96,6 +94,7 @@ def doctor_data(include_keys: bool = True, include_network: bool = False) -> dic
     try:
         config = load_config()
         doctor_plan = resolve_search_plan(SearchPlanRequest(), config)
+        configured_scrape_backends(config)
         # Configured routes (desktop JSON) are what a real search accepts.
         route_names = list(getattr(doctor_plan, "available_routes", route_names))
         variants = config_list(config, "expand") or config_list(config, "expand_queries")

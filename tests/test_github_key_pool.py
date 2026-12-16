@@ -82,7 +82,7 @@ class GitHubKeyPoolTests(unittest.TestCase):
         self.assertTrue(registry["brave"].key_required)
         self.assertIsNone(registry["twitter"].key_name)
 
-    def test_required_provider_unavailable_keeps_existing_error(self):
+    def test_required_provider_disabled_is_not_missing(self):
         candidate, = self.manager.candidates("brave", "fixture-disabled")
         self.store.execute("UPDATE key_state SET manually_disabled = 1 WHERE key_id = ?", (candidate.key_id,))
         runner = SearchRunner(
@@ -91,8 +91,8 @@ class GitHubKeyPoolTests(unittest.TestCase):
         )
         self.assertEqual(runner.run("fixture"), [{
             "source": "brave",
-            "error": "skipped: missing API key",
-            "error_type": "missing_key",
+            "error": "skipped: no usable API keys: manually disabled",
+            "error_type": "disabled",
         }])
 
     def test_stateless_auth_and_rate_limit_errors_rotate_then_stop(self):

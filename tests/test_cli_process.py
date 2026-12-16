@@ -70,6 +70,26 @@ class ProviderHTTP(urllib.request.BaseHandler):
                 raise urllib.error.HTTPError(request.full_url, 503, "fixture provider unavailable", {}, io.BytesIO(b""))
             hits = [] if query == "empty" else [{"objectID": "42", "title": "Fixture article", "url": "https://93.184.216.34/article", "points": 7}]
             payload = {"hits": hits}
+        elif parsed.hostname == "api.exa.ai":
+            query = json.loads(request.data.decode())["query"]
+            if query == "cooldown":
+                raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests",
+                                             {"Retry-After": "240"}, io.BytesIO(b""))
+            payload = {
+                "results": [
+                    {"url": "https://[malformed", "title": "bad"},
+                    {"url": "https://docs.example.org:65536", "title": "bad port"},
+                    {"url": "https://other.example.org/post", "title": "external"},
+                    {"url": "https://docs.example.org/article", "title": "inside"},
+                    {"url": "https://en.docs.example.org/a", "title": "subdomain"},
+                    {"url": "https://notdocs.example.org/b", "title": "lookalike"},
+                ],
+                "notices": [{"code": "RESTRICTIONS_RELAXED", "path": "/query",
+                             "message": "Restrictions relaxed by upstream."}],
+                "warnings": [{"code": "IGNORED_FIELD", "message": "Developer-only warning"}],
+            }
+        elif parsed.hostname == "qianfan.baidubce.com":
+            payload = {"choices": [{"message": {"content": "Answer only, not a citation"}}]}
         elif parsed.hostname == "api.stackexchange.com":
             payload = {"items": [{"title": "Fixture Stack Overflow", "link": "https://93.184.216.34/question", "tags": []}]}
         elif parsed.hostname == "www.sov2ex.com":
@@ -370,6 +390,70 @@ class CliProcessTests(unittest.TestCase):
                             self.assertIn("missing BRAVE", result.stdout)
                         if query == "failure":
                             self.assertIn("503", result.stdout)
+
+    def test_partial_exa_payload_keeps_healthy_exa_and_hn_results_and_reports_notices(self):
+        self.environment["EXA_API_KEY"] = "synthetic-exa-key"
+        args = ("--source", "exa", "--source", "hackernews", "--no-fetch")
+        result = self.run_cli("search", '"quoted phrase"', *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        response = json.loads(result.stdout)
+        self.assertEqual(response["outcome"], "success")
+        self.assertEqual({r["source"]: r["raw_hits"] for r in response["provider_status"]},
+                         {"exa": 4, "hackernews": 1})
+        self.assertEqual(len(response["results"]), 5)
+        self.assertNotIn("Developer-only", result.stdout)
+        self.assertNotIn("https://[malformed", result.stdout)
+        notices = [n["notice"] for n in response["notices"] if n["source"] == "exa"]
+        self.assertTrue(any("RESTRICTIONS_RELAXED" in text for text in notices))
+        self.assertTrue(any("Skipped 2 malformed" in text for text in notices))
+        for fmt in ("human", "markdown", "json"):
+            restricted = self.run_cli("search", "term site:docs.example.org", *args, "--format", fmt)
+            self.assertEqual(restricted.returncode, 0, restricted.stderr)
+            self.assertIn("RESTRICTIONS_RELAXED", restricted.stdout)
+            self.assertIn("https://docs.example.org/article", restricted.stdout)
+            self.assertIn("https://en.docs.example.org/a", restricted.stdout)
+            self.assertNotIn("https://notdocs.example.org/", restricted.stdout)
+            self.assertNotIn("https://other.example.org/", restricted.stdout)
+            self.assertNotIn(URL, restricted.stdout)
+
+    def test_repeated_exa_search_reports_cooldown_instead_of_missing_key(self):
+        self.environment["EXA_API_KEY"] = "synthetic-exa-key"
+        first = self.run_cli("search", "cooldown", "--source", "exa", "--no-fetch")
+        self.assertEqual(first.returncode, 1)
+        until = json.loads(first.stdout)["key_status_summary"][0]["cooldown_until"]
+        self.assertTrue(until)
+        second = self.run_cli("search", "would otherwise succeed", "--source", "exa", "--no-fetch")
+        self.assertEqual(second.returncode, 1)
+        response = json.loads(second.stdout)
+        self.assertEqual(response["errors"][0]["stage"], "search")
+        self.assertEqual(response["errors"][0]["error_type"], "rate_limit")
+        self.assertEqual(response["provider_status"][0]["errors"][0]["retry_at"], until)
+        self.assertNotIn("missing API key", second.stdout)
+
+    def test_answer_only_is_an_empty_success_alongside_a_failed_provider(self):
+        self.environment["BAIDU_QIANFAN_API_KEY"] = "synthetic-baidu-key"
+        result = self.run_cli("search", "probe", "--source", "baidu", "--source", "parallel", "--no-fetch")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        response = json.loads(result.stdout)
+        self.assertEqual(response["outcome"], "partial")
+        self.assertEqual(response["results"], [])
+        self.assertEqual(response["provider_status"][0],
+                         {"source": "baidu", "status": "ok", "raw_hits": 0, "errors": []})
+        self.assertEqual(response["errors"][0]["error_type"], "missing_key")
+
+    def test_invalid_scrape_chain_fails_before_charging_a_key_but_no_fetch_still_runs(self):
+        self.environment["EXA_API_KEY"] = "synthetic-exa-key"
+        self.write_settings({"scrape_backends": []})
+        doctor = self.run_cli("doctor", "--no-keys")
+        self.assertEqual(doctor.returncode, 1, doctor.stdout)
+        self.assertIn("scrape_backends", json.loads(doctor.stdout)["config_error"])
+        blocked = self.run_cli("search", "cooldown", "--source", "exa")
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("scrape_backends", blocked.stderr)
+        # If preflight ran too late the previous request would have cooled this key.
+        allowed = self.run_cli("search", "probe", "--source", "exa", "--no-fetch")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertTrue(json.loads(allowed.stdout)["results"])
 
     def test_keys_file_tavily_search_follows_save_replace_and_delete(self):
         from multi_search_mcp.src.state.keys import write_keys_file_atomic

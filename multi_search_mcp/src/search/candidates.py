@@ -15,7 +15,7 @@ from collections.abc import Callable
 from ..plugins.registry import platform_scraper_for
 from ..state import runtime
 from ..state.content_store import ContentStore, ContentStoreError, ContentTooLargeError
-from ..state.key_state import BasicKeyManager, SQLiteKeyManager, classify_error, summarize_status_rows
+from ..state.key_state import BasicKeyManager, SQLiteKeyManager, summarize_status_rows
 from ..state.source_registry import SourceRegistry
 from ..state.state_store import StateStore
 from ..support import debug_log
@@ -29,6 +29,7 @@ from .candidate import (
 )
 from .capabilities import retention_policy_for_sources
 from .notices import collect_notices, finalize_results, search_outcome
+from .provider_status import query_provider_status, search_failure
 from .query_plan import build_query_plan
 from .query_policy import QueryFusionPolicy
 from .rerank import RerankPolicy, apply_rerank, build_reranker
@@ -181,8 +182,8 @@ def run_search_candidates(
         (
             {
                 "source": str(row.get("source") or "?"),
-                "query": query,
-                "error": str(row.get("error") or ""),
+                "stage": "search",
+                **search_failure(query, row),
             }
             for query, query_rows in query_runs
             for row in query_rows
@@ -231,9 +232,10 @@ def run_search_candidates(
     primary_has_candidates = bool(fuse_search_results(
         [(query_plan.primary_query, primary_rows)], response_id=response_id, limit=1,
     ))
+    primary_providers = query_provider_status([(query_plan.primary_query, primary_rows)])
     primary_has_errors = any(row.get("error") for row in primary_rows)
     primary_status = (
-        "partial" if primary_has_candidates and primary_has_errors
+        "partial" if primary_has_errors and any(p["status"] != "error" for p in primary_providers)
         else "ok" if primary_has_candidates
         else "failed" if primary_has_errors else "empty"
     )
@@ -315,7 +317,9 @@ def run_search_candidates(
             "primary_query": query_plan.primary_query,
             "duplicate_query_count": query_plan.duplicate_count,
             "discarded_blank_query_count": query_plan.discarded_blank_count,
-            "provider_failures": failures,
+            "provider_failures": [
+                {key: row[key] for key in ("source", "query", "error")} for row in failures
+            ],
             "query_failures": query_failure_rows,
             "content_store_errors": content_store_errors,
             "route_sources": sorted(base_sources),
@@ -324,46 +328,6 @@ def run_search_candidates(
             "state_path": str(store.path) if store else None,
         },
     }
-
-
-def query_provider_status(
-    query_runs: list[tuple[str, list[dict]]],
-) -> list[dict]:
-    # ``*_answer`` rows ride on their provider's own request, whose status is reported.
-    sources = sorted({
-        str(row.get("source") or "?")
-        for _query, rows in query_runs
-        for row in rows
-        if not str(row.get("source") or "").endswith("_answer")
-    })
-    output = []
-    for source in sources:
-        hits = 0
-        succeeded = False
-        errors = []
-        for query, rows in query_runs:
-            for row in rows:
-                if str(row.get("source") or "?") != source:
-                    continue
-                if row.get("error"):
-                    # error_type lets callers tell auth, quota, and network failures apart.
-                    errors.append({
-                        "query": query,
-                        "error": str(row["error"]),
-                        "error_type": classify_error(str(row["error"]), error_type=row.get("error_type", "")),
-                    })
-                else:
-                    succeeded = True
-                    if not is_empty_result(row) and row.get("url"):
-                        hits += 1
-        status = "partial" if succeeded and errors else "error" if errors else "ok"
-        output.append({
-            "source": source,
-            "status": status,
-            "raw_hits": hits,
-            "errors": errors,
-        })
-    return output
 
 
 def query_failures(query_runs: list[tuple[str, list[dict]]]) -> list[dict]:

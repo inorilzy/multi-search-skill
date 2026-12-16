@@ -235,9 +235,12 @@ class SearchSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "retention"):
             replay_snapshot(snapshot)
 
-        providers = {"brave": ProviderSpec("brave", "brave", lambda *_: [{
-            "source": "brave", "title": "credential TEST_SECRET_123", "url": "https://person:password@example.test/?token=hidden", "raw": {"auth": "should never store"},
-        }])}
+        # Userinfo URLs are rejected before capture; retain a valid URL too
+        # so the snapshot redaction and exact-replay guard still run.
+        providers = {"brave": ProviderSpec("brave", "brave", lambda *_: [
+            {"source": "brave", "url": "https://person:password@example.test/"},
+            {"source": "brave", "title": "credential TEST_SECRET_123", "url": "https://example.test/?token=hidden", "raw": {"auth": "should never store"}},
+        ])}
         snapshot = capture_snapshot({"query": "question", "sources": ["brave"]}, expand=[], providers=providers, keys={"brave": "TEST_SECRET_123"}, config={"ignored_key": "should never store"})
         serialized = json.dumps(snapshot)
         for forbidden in ("TEST_SECRET_123", "person:password", "hidden", "should never store"):
