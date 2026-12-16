@@ -20,7 +20,7 @@ import time
 import urllib.error
 from typing import Any, Callable, Mapping
 
-from .http import read_error_body
+from .http import decompress_limited, read_error_body
 from .secrets import scrub_secrets
 
 ERROR_BODY_LIMIT = 4096
@@ -50,6 +50,20 @@ def parse_retry_after(value: Any, *, now: float | None = None) -> int | None:
     return int(min(seconds, MAX_RETRY_AFTER_SECONDS) + 0.999)
 
 
+def retry_after_hint(headers: Any, data: Any) -> int | None:
+    """Prefer the HTTP wait, falling back to documented JSON retry hints."""
+    value = headers.get("Retry-After") if headers is not None else None
+    if value is None and isinstance(headers, dict):
+        value = next((v for k, v in headers.items() if str(k).lower() == "retry-after"), None)
+    retry_after = parse_retry_after(value)
+    if retry_after is None and isinstance(data, dict):
+        for key in ("retryAfter", "retry_after", "backoff"):
+            if data.get(key) is not None:
+                retry_after = parse_retry_after(data.get(key))
+                break
+    return retry_after
+
+
 def reset_epoch_wait(value: Any, *, now: float | None = None) -> int | None:
     """Seconds until an epoch-seconds reset header (e.g. ``x-ratelimit-reset``)."""
     try:
@@ -66,6 +80,10 @@ def read_json_error(exc: urllib.error.HTTPError) -> tuple[Any, str]:
     try:
         if exc.fp is not None:
             raw = read_error_body(exc, ERROR_BODY_LIMIT)
+            # Brave requests gzip; authentication errors may be compressed too.
+            encoding = (exc.headers.get("Content-Encoding") or "").strip().lower() if exc.headers else ""
+            if encoding in {"gzip", "deflate"}:
+                raw = decompress_limited(raw, encoding, max_bytes=ERROR_BODY_LIMIT)
     except Exception:
         raw = b""
     finally:
@@ -135,12 +153,7 @@ def http_error_row(
         "http_status": status,
     }
     headers = getattr(exc, "headers", None)
-    retry_after = parse_retry_after(headers.get("Retry-After")) if headers is not None else None
-    if retry_after is None and isinstance(data, dict):
-        for key in ("retryAfter", "retry_after", "backoff"):
-            if data.get(key) is not None:
-                retry_after = parse_retry_after(data.get(key))
-                break
+    retry_after = retry_after_hint(headers, data)
     if retry_after is not None:
         row["retry_after"] = retry_after
     if kind == "rate_limit":

@@ -28,7 +28,9 @@ when now has another timezone. Balance timestamps accept ISO8601 (naive means
 UTC) and are stored as UTC ISO8601 with microseconds. Balance reads span
 [now - days, now]; daily reads include today and the preceding days - 1 dates.
 Each write prunes both tables using these same 30-day lower bounds, including
-when its observation is a duplicate. Unknown numbers stay NULL. Only existing
+when its observation is a duplicate. A separate UTC-month counter keeps Brave's
+billable searches until the month rolls over, without changing local-day reports.
+Unknown numbers stay NULL. Only existing
 sha256:xxxxxxxx fingerprints, None and the passive-quota "anonymous" sentinel
 are accepted. Non-ISO reset times and unknown periods become None; supported
 periods are minute/hour/day/week/month/year. Invalid identities are discarded.
@@ -139,9 +141,45 @@ def _check_database(conn: sqlite3.Connection) -> None:
     conn.execute(f"SELECT {_DAILY_COLUMNS} FROM call_daily LIMIT 0")
 
 
-def _write(statement: str, parameters: tuple, *, path, now) -> None:
+def _has_brave_months(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='brave_month_utc'"
+    ).fetchone() is not None
+
+
+def _legacy_brave_calls(conn: sqlite3.Connection, month: str) -> int:
+    # Old stores retained local dates, not instants. Preserve their best
+    # available estimate once; exact UTC boundaries apply to all new calls.
+    return conn.execute(
+        """SELECT COALESCE(SUM(calls - failures), 0) FROM call_daily
+           WHERE provider='brave' AND purpose='search' AND substr(day, 1, 7)=?""", (month,),
+    ).fetchone()[0]
+
+
+def brave_month_calls(*, path: str | Path | None = None, now: datetime | None = None) -> int:
+    """Successful Brave searches this UTC calendar month, including day 31."""
     try:
-        history_start, _, first_day, _ = _window(now, USAGE_RETENTION_DAYS)
+        month = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m")
+        target = Path(path).expanduser() if path is not None else default_usage_path()
+        if not target.exists():
+            return 0
+        with closing(sqlite3.connect(
+            target.absolute().as_uri() + "?mode=ro", uri=True, timeout=BUSY_TIMEOUT_SECONDS,
+        )) as conn:
+            conn.execute("BEGIN")
+            _check_database(conn)
+            if not _has_brave_months(conn):
+                return _legacy_brave_calls(conn, month)
+            row = conn.execute("SELECT calls FROM brave_month_utc WHERE month=?", (month,)).fetchone()
+            return int(row[0]) if row else 0
+    except Exception:  # noqa: BLE001 - estimates must not prevent search
+        logger.debug("failed to read Brave usage")
+        return 0
+
+
+def _write(statement: str, parameters: tuple, *, path, now, brave_success: bool = False) -> None:
+    try:
+        history_start, current_utc, first_day, _ = _window(now, USAGE_RETENTION_DAYS)
         target = Path(path).expanduser() if path is not None else default_usage_path()
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -163,6 +201,18 @@ def _write(statement: str, parameters: tuple, *, path, now) -> None:
                 conn.execute("BEGIN IMMEDIATE")
                 for schema in _SCHEMA:
                     conn.execute(schema)
+                month = current_utc[:7]
+                if not _has_brave_months(conn):
+                    conn.execute("CREATE TABLE brave_month_utc (month TEXT PRIMARY KEY, calls INTEGER NOT NULL)")
+                    legacy = _legacy_brave_calls(conn, month)
+                    if legacy:
+                        conn.execute("INSERT INTO brave_month_utc VALUES (?, ?)", (month, legacy))
+                if brave_success:
+                    conn.execute(
+                        """INSERT INTO brave_month_utc (month, calls) VALUES (?, 1)
+                           ON CONFLICT(month) DO UPDATE SET calls = calls + 1""", (month,),
+                    )
+                conn.execute("DELETE FROM brave_month_utc WHERE month < ?", (month,))
                 conn.execute(statement, parameters)
                 conn.execute("DELETE FROM balance_history WHERE fetched_at < ?", (history_start,))
                 conn.execute("DELETE FROM call_daily WHERE day < ?", (first_day,))
@@ -227,6 +277,7 @@ def record_call(
                ON CONFLICT(day, provider, purpose) DO UPDATE SET
                calls = calls + 1, failures = failures + excluded.failures""",
             (day, provider, purpose, int(failed)), path=path, now=moment,
+            brave_success=provider == "brave" and purpose == "search" and not failed,
         )
     except Exception:  # noqa: BLE001 - usage must never fail a search or scrape
         logger.debug("failed to record usage call")

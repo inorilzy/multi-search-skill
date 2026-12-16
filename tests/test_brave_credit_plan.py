@@ -69,11 +69,36 @@ class BraveCreditPlanTests(unittest.TestCase):
         self.assertAlmostEqual(report.remaining, 5.0 - 1.0)
 
     def test_calls_before_the_current_window_are_not_counted(self):
-        self.calls(100, days_ago=20)  # the window started ~12 days ago (reset in ~18 days)
+        previous_month = datetime.now(timezone.utc).replace(day=1) - timedelta(days=1)
+        usage_store.record_call("brave", "search", now=previous_month)
         self.calls(10)
         self.search()
         report = brave_plugin.balance_brave("brave-secret", NO_HTTP)
         self.assertAlmostEqual(report.used, 10 * brave_plugin.BRAVE_PRICE_PER_REQUEST)
+
+    def test_utc_month_retains_day_one_through_day_31_and_resets_in_january(self):
+        # The two calls straddling UTC New Year share a local date in UTC+8.
+        east = timezone(timedelta(hours=8))
+        start = datetime(2026, 12, 1, 8, tzinfo=east)
+        usage_store.record_call("brave", "search", now=start - timedelta(seconds=1))
+        for _ in range(10):
+            usage_store.record_call("brave", "search", now=start)
+        mid = start + timedelta(days=15)
+        usage_store.record_call("brave", "search", now=mid)
+        usage_store.record_call("brave", "search", now=mid, failed=True)
+        usage_store.record_call("brave", "scrape", now=mid)
+        with mock.patch.object(brave_plugin, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = mid.astimezone(timezone.utc)
+            self.assertEqual(brave_plugin.credit_fields(50, "2027-01-01T00:00:00Z")["used"], 0.055)
+            boundary = start + timedelta(days=31)
+            last = boundary - timedelta(seconds=1)
+            usage_store.record_call("brave", "search", now=last)
+            clock.now.return_value = last.astimezone(timezone.utc)
+            self.assertEqual(brave_plugin.credit_fields(50, None)["used"], 0.06)
+            clock.now.return_value = boundary.astimezone(timezone.utc)
+            self.assertEqual(brave_plugin.credit_fields(50, "2027-01-01T00:00:00Z")["used"], 0)
+            usage_store.record_call("brave", "search", now=boundary)
+            self.assertEqual(brave_plugin.credit_fields(50, None)["used"], 0.005)
 
     def test_an_exhausted_credit_is_zero_remaining_and_says_searches_will_fail(self):
         self.calls(1200)

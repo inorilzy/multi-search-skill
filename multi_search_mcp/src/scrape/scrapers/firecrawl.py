@@ -5,6 +5,7 @@ import urllib.error
 import urllib.request
 
 from ...support.http import read_limited, urlopen_retry
+from ...support.http_errors import retry_after_hint
 from ...support.secrets import scrub_secrets
 from . import _DEFAULT_SCRAPE_TIMEOUT_SECONDS, _safe_http_url, error_fields
 
@@ -152,12 +153,17 @@ def scrape_url_firecrawl(url: str, api_key: str = "", timeout: int = _DEFAULT_SC
         }
     except urllib.error.HTTPError as exc:
         data = _read_http_error_payload(exc)
-        return _error_result(
+        result = _error_result(
             url,
             api_key=api_key,
             data=data,
             status_code=exc.code,
             fallback=str(exc),
         )
+        if result.get("kind") == "rate_limit":
+            wait = retry_after_hint(exc.headers, data)
+            if wait is not None:
+                result["retry_after"] = wait
+        return result
     except Exception as exc:
         return {"url": url, "error": f"Firecrawl: {scrub_secrets(exc, api_key)}"}

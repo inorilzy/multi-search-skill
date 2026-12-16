@@ -94,7 +94,7 @@ class KeyOutcome:
     retryable: bool
     error_type: str = ""
     error_message: str = ""
-    # Server-requested wait (Retry-After / reset headers) for a rate limit.
+    # Server-requested wait (Retry-After / reset headers) for a rate or quota limit.
     retry_after: int | None = None
 
 
@@ -377,7 +377,12 @@ class SQLiteKeyManager(BasicKeyManager):
             cooldown_sql = f"CASE WHEN {stronger} THEN cooldown_until ELSE ? END"
         else:  # quota_exhausted
             status = QUOTA_EXHAUSTED
-            exhausted_until = _iso(_now() + timedelta(hours=24))
+            # Brave's monthly quota can outlast the generic 24-hour cooldown.
+            # Only trust bounded reset hints on that provider's quota path.
+            wait = timedelta(hours=24)
+            if provider == "brave" and outcome.retry_after is not None:
+                wait = timedelta(seconds=max(1, min(int(outcome.retry_after), 31 * 86400)))
+            exhausted_until = _iso(_now() + wait)
             quota_inc = 1
             status_sql = "CASE WHEN status IN ('invalid', 'disabled') THEN status ELSE ? END"
             cooldown_sql = "?"

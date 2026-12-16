@@ -5,6 +5,7 @@ import re
 
 from .models import (
     ERROR_KIND_INVALID,
+    ERROR_KIND_PROVIDER,
     ERROR_KIND_QUOTA_EXHAUSTED,
     ERROR_KIND_RATE_LIMIT,
     ERROR_KIND_TARGET,
@@ -148,6 +149,10 @@ def is_key_retryable_error(results: list | dict | None) -> bool:
             continue
         kind = row_kind(row)
         if kind:
+            # An explicit per-key scope refusal can rotate without treating
+            # the credential itself as invalid. Ordinary provider errors stop.
+            if kind == ERROR_KIND_PROVIDER and row.get("retryable") is True:
+                return True
             if kind in KEY_RETRY_ERROR_KINDS:
                 return True
             continue
