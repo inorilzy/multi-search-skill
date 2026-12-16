@@ -102,7 +102,7 @@ def run_search_web(
                 ),
                 state_store=store, scraper=scraper, keys=runtime_keys,
                 config=resolved_config, source_record=hit,
-                prefetched_body=prefetched.get(hit["canonical_url"]),
+                prefetched_body=prefetched.get(hit["url"]),
                 deadline=body_deadline,
                 runtime_timeout=remaining,
             )

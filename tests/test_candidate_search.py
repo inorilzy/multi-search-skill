@@ -190,7 +190,8 @@ class CandidateFusionTests(unittest.TestCase):
                 },
             ],
         )
-        self.assertTrue(forward[0]["body_available"])
+        # Tavily provided a body, but only under a different tracking alias.
+        self.assertFalse(forward[0]["body_available"])
         self.assertEqual(forward[0]["source_id"], reversed_completion[0]["source_id"])
         for forbidden in ("body", "full_content", "scraped_content"):
             self.assertNotIn(forbidden, forward[0])

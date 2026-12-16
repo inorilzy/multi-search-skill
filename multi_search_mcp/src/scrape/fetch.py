@@ -1,14 +1,12 @@
 """Fetch one source or URL body, reusing the shared cache and scraper chain."""
 from __future__ import annotations
 
-import hashlib
-import json
 import time
 import uuid
 
-from ..plugins.registry import get_plugin, platform_scraper_for
+from ..plugins.registry import platform_scraper_for
 from ..search.candidate import canonicalize_url, make_source_id
-from ..search.capabilities import PROVIDER_CAPABILITIES, retention_policy_for_sources
+from ..search.capabilities import retention_policy_for_sources
 from ..state import runtime
 from ..state.content_store import ContentStore, ContentTooLargeError, DEFAULT_MAX_OBJECT_BYTES, max_acquisition_chars
 from ..state.keys import credential_entries
@@ -19,6 +17,7 @@ from ..support.config import resolve_nonnegative
 from ..support.requests import FetchSourceRequest, ScrapeRequest
 from ..support.url_security import validate_public_http_url
 from ..support.validation import request_int
+from .cache_scope import _scope_keys, url_cache_scope
 from .scrape import scrape_url_smart, uses_delegated_backends, validate_delegated_url
 from .service import configured_scrape_backends, run_scrape_raw
 
@@ -105,6 +104,8 @@ def run_fetch_source(
     max_chars = None if request.full_content else max(1, min(requested_max_chars, 20_000))
 
     content_store = ContentStore(store, ttl_seconds=retention.max_ttl_seconds) if store is not None else None
+    # Explicit IDs address historical local snapshots. Only *new* bindings
+    # by URL must prove they share the exact target and acquisition context.
     cached = content_store.get(source_id) if content_store and source_id else None
     # Previous search prefetches (and generic scrapes) did not acquire platform
     # details. Only reuse bodies produced by the dedicated platform scraper.
@@ -122,20 +123,23 @@ def run_fetch_source(
         if not prefetched_body:
             runtime_keys = runtime.load_runtime_keys(resolved_config) if keys is None else dict(keys)
             if content_store and retention.persist_body:
-                # Hash only the credentials that can affect this source's body,
-                # not every configured provider: an unrelated key rotation must
-                # not invalidate a still-authorized cached body.
-                scope_backends = list(request.backends or configured_scrape_backends(resolved_config))
-                cache_scope = hashlib.sha256(json.dumps({
-                    "providers": sorted(source_providers),
-                    "backends": scope_backends,
-                    "keys": _scope_keys(runtime_keys, source_providers, scope_backends),
-                }, sort_keys=True).encode("utf-8")).hexdigest()
-                if platform_spec is not None:
-                    cache_scope = platform_spec.cache_scope_prefix + cache_scope
-                cached = content_store.reuse_for_url(
-                    source_id, canonical_url=canonicalize_url(url), cache_scope=cache_scope,
+                backends = () if platform_spec else (
+                    request.backends or configured_scrape_backends(resolved_config)
                 )
+                cache_scope = url_cache_scope(
+                    runtime_keys, source_providers, backends, platform_spec,
+                    explicit=bool(request.backends) and not platform_spec,
+                )
+                if cache_scope is not None:
+                    # Despite the legacy column name, bind the actual target,
+                    # never the more permissive search-fusion identity.
+                    cached = content_store.reuse_for_url(
+                        source_id, canonical_url=url, cache_scope=cache_scope,
+                    )
+                else:
+                    # Dedicated scraper provenance is still required for
+                    # subsequent expansion of this particular source ID.
+                    cache_scope = platform_spec.cache_scope_prefix + "source-only" if platform_spec else ""
     if cached is not None:
         debug_log.log_fetch(
             source_id, url, fetch_started, how="cache_hit", backend="content-store",
@@ -197,7 +201,7 @@ def run_fetch_source(
         try:
             stored = content_store.put(
                 source_id, body,
-                canonical_url=canonicalize_url(url) if cache_scope else "",
+                canonical_url=url if cache_scope else "",
                 cache_scope=cache_scope,
                 truncated=acquisition_truncated,
             )
@@ -239,21 +243,3 @@ def run_fetch_source(
         truncated=response["truncated"], persisted=response["persisted"],
     )
     return response
-
-
-def _scope_keys(keys: dict, source_providers: list, backends) -> dict:
-    """Body-affecting credentials: scrape backends and platform scraper keys, not search keys."""
-    wanted = {str(name) for name in (backends or [])}
-    for provider in source_providers:
-        try:
-            plugin = get_plugin(str(provider))
-        except KeyError:
-            continue
-        if plugin.platform_scraper is not None:
-            wanted.update(plugin.platform_scraper.credential_entries)
-    for name in list(wanted):
-        capability = PROVIDER_CAPABILITIES.get(name)
-        key_name = getattr(getattr(capability, "operation", None), "key_name", None)
-        if key_name:
-            wanted.add(key_name)
-    return {name: value for name, value in keys.items() if name in wanted}

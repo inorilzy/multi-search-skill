@@ -1364,7 +1364,8 @@ class PluginNormUrlTests(unittest.TestCase):
     def test_drops_tracking_params(self):
         norm = _norm_url("https://x.com/a?utm_source=g&fbclid=1&gclid=2&ref=partner&q=hi")
         self.assertIn("q=hi", norm)
-        for token in ("utm_source", "fbclid", "gclid", "ref="):
+        self.assertIn("ref=partner", norm)  # ref can select a document version.
+        for token in ("utm_source", "fbclid", "gclid"):
             self.assertNotIn(token, norm)
 
     def test_keeps_business_params_with_tracking_like_prefixes(self):

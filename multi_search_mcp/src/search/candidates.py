@@ -25,7 +25,7 @@ from ..support.models import ANSWER_SOURCES, is_empty_result, search_content
 from ..support.requests import SearchWebRequest
 from ..support.secrets import scrub_secrets
 from .candidate import (
-    DIVERSITY_POOL_LIMIT, SEARCH_RESULT_LIMIT, canonicalize_url, fuse_search_results,
+    DIVERSITY_POOL_LIMIT, SEARCH_RESULT_LIMIT, fuse_search_results,
 )
 from .capabilities import retention_policy_for_sources
 from .notices import collect_notices, finalize_results, search_outcome
@@ -249,8 +249,8 @@ def run_search_candidates(
                 store, ttl_seconds=retention.max_ttl_seconds
             ).register(response_id, [registry_hit])
     content_store_errors = []
-    # Select once for both persistence and fetching, independently of use_state.
-    # Longest body wins; ties use source then body text in ascending order.
+    # Select by exact URL for both persistence and fetching; never mix search aliases.
+    # Longest matching body wins; ties use source then body text in ascending order.
     bodies: dict[str, tuple[int, str, str]] = {}
     for _query, query_rows in query_runs:
         for row in query_rows:
@@ -260,7 +260,7 @@ def run_search_candidates(
             # Dedicated platform scrapers must not reuse search-provided bodies.
             if (platform_spec := platform_scraper_for(str(row["url"]))) is not None and platform_spec.excludes_prefetched_body:
                 continue
-            url = canonicalize_url(str(row["url"]))
+            url = str(row["url"])
             candidate = (-len(body), str(row.get("source") or ""), body)
             previous = bodies.get(url)
             if previous is None or candidate < previous:
@@ -273,7 +273,7 @@ def run_search_candidates(
             retention = retention_policy_for_sources(list(hit.get("providers") or []))
             if not retention.persist_body:
                 continue
-            body = selected_bodies.get(str(hit["canonical_url"]))
+            body = selected_bodies.get(str(hit["url"]))
             if not body:
                 continue
             try:

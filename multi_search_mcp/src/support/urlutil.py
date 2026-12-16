@@ -1,14 +1,30 @@
 """URL normalization shared by result deduplication and scraper planning."""
 import urllib.parse
 
+from .url_security import http_target
+
+
+def is_valid_result_url(url: object) -> bool:
+    """Check one untrusted provider URL, without a network or DNS lookup.
+
+    The stricter public-destination policy is still enforced before fetching.
+    """
+    if not isinstance(url, str) or not url:
+        return False
+    try:
+        url.encode("utf-8")  # Reject unpaired surrogates before hashing/source registration.
+        http_target(url)
+    except ValueError:
+        return False
+    return True
+
 
 # Exact tracking-parameter names to drop during URL normalization. Prefix
-# matching on "ref"/"source" used to also delete meaningful params like
-# ref_id / reference / source_id, collapsing distinct URLs into one and
-# silently dropping results. Only utm_* keeps prefix semantics.
+# matching applies only to utm_*. Even exact ref and source can select
+# different documents (e.g. GitHub Contents API version selectors).
 TRACKING_PARAMS = {
     "fbclid", "gclid", "dclid", "msclkid", "yclid",
-    "ref", "ref_src", "source",
+    "ref_src",
     # Display-only or referral markers observed on one page returned several
     # times: Sphinx search highlighting, a click id, a newsletter referral.
     "highlight", "abrmid", "featured_on",

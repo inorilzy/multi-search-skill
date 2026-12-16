@@ -95,7 +95,7 @@ class PrefetchedBodySelectionTests(unittest.TestCase):
                 self.assertEqual(response["scrapes"][0]["markdown"], "Omega")
 
     def test_selection_is_independent_of_query_provider_and_duplicate_row_order(self):
-        # Fragment variants identify the same canonical URL. Every source/query
+        # Multiple bodies share the exact URL here. Every source/query
         # votes for just this hit, so changing input order cannot change its RRF.
         baseline_score = None
         for use_state, reverse_queries, reverse_providers, reverse_rows in product((False, True), repeat=4):
@@ -111,7 +111,7 @@ class PrefetchedBodySelectionTests(unittest.TestCase):
                 if reverse_rows:
                     bodies = bodies[::-1]
                 rows = {source: {query: [
-                    _row(source, body, url=URL + "#" + body) for body in bodies
+                    _row(source, body, url=URL) for body in bodies
                 ] for query in queries} for source in sources}
                 response = self._search(rows, use_state=use_state, queries=queries)
                 self.assertEqual(response["scrapes"][0]["markdown"], "Alpha")
