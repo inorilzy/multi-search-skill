@@ -1,4 +1,4 @@
-import { ROUTES, SEARCH_SOURCES, sourceLabel, isAllowedSource } from './catalog.js';
+import { ROUTES, SEARCH_SOURCES, sourceLabel, isAllowedSource, needsExplicitSearchSelection } from './catalog.js';
 import { normalizeError, showError } from './api.js';
 import { mountSearchFlow } from './search-flow.js';
 import { createHistory } from './search-history.js';
@@ -7,7 +7,7 @@ const statusLabels = { ready: '可调用', missing: '未发现', not_executable:
 const routeOptions = ROUTES.map(({ name, label }) => `<option value="${name}">${label} / ${name}</option>`).join('');
 const sourceOptions = [
   '<option value="">按路由配置</option>',
-  ...SEARCH_SOURCES.map(source => `<option value="${source.name}">${source.label}${source.keyed ? '' : '（无需 API Key）'}</option>`),
+  ...SEARCH_SOURCES.map(source => `<option value="${source.name}">${source.label}${needsExplicitSearchSelection(source.name) ? '（按需，可能计费）' : source.keyed ? '' : '（无需 API Key）'}</option>`),
 ].join('');
 /** @param {any} root page container (untyped DOM queries, as in the other pages) @param {any} api @param {{ pollInterval?: number, signal?: AbortSignal, number?: string, storage?: any }} [options] */
 export async function mountDiagnostics(root, api, { pollInterval = 150, signal, number = '01', storage } = {}) {

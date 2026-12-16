@@ -9,16 +9,16 @@
 use multi_search_desktop::source_catalog_fixture as fixture;
 
 const SEARCH_SOURCE_ORDER: &[&str] = &[
-    "baidu", "brave", "parallel", "tavily", "exa", "firecrawl", "serpapi",
+    "baidu", "brave", "parallel", "tavily", "exa", "deepseek", "firecrawl", "serpapi",
     "github_repos", "github_code", "hackernews", "stackoverflow", "sov2ex", "twitter",
 ];
 const SOURCE_ORDER: &[&str] = &[
-    "baidu", "brave", "parallel", "tavily", "exa", "firecrawl", "serpapi",
+    "baidu", "brave", "parallel", "tavily", "exa", "deepseek", "firecrawl", "serpapi",
     "github_repos", "github_code", "hackernews", "stackoverflow", "sov2ex", "twitter", "jina",
 ];
 const PLUGIN_ORDER: &[&str] = &[
     "brave", "parallel", "baidu", "tavily", "exa", "serpapi", "firecrawl",
-    "sov2ex", "github", "hackernews", "stackexchange", "twitter", "jina",
+    "sov2ex", "github", "hackernews", "stackexchange", "twitter", "jina", "deepseek",
 ];
 
 #[test]
@@ -37,12 +37,10 @@ fn catalog_shape_and_shared_metadata_are_stable() {
     assert_eq!(names, SOURCE_ORDER, "catalog display order is stable");
     let searchable: Vec<&str> = catalog.search_sources().map(|source| source.name.as_str()).collect();
     assert_eq!(searchable, SEARCH_SOURCE_ORDER);
-    // Ten keyed search sources (stackoverflow takes an optional Stack Exchange key)
-    // plus Jina (reader/scrape backend keys, not a search source). github_repos and
-    // github_code share the `github` store entry, so the store has ten providers.
-    assert_eq!(catalog.credential_sources().count(), 11);
-    assert_eq!(catalog.test_sources().count(), 13);
-    assert_eq!(catalog.credential_store_providers.len(), 10);
+    // GitHub's two sources share credentials, while Jina is scrape-only.
+    assert_eq!(catalog.credential_sources().count(), 12);
+    assert_eq!(catalog.test_sources().count(), 14);
+    assert_eq!(catalog.credential_store_providers.len(), 11);
     assert!(catalog.credential_store_providers.iter().any(|provider| provider == "stackexchange"));
     assert!(catalog.credential_store_providers.iter().any(|provider| provider == "jina"));
 
@@ -294,4 +292,21 @@ fn credentials_use_catalog_key_provider_env_and_label() {
         assert!(fixture::credential_source(&source.name).is_err(), "{} has no key CRUD", source.name);
     }
     assert!(fixture::credential_test_source("jina").is_err());
+}
+
+#[test]
+fn deepseek_is_declared_as_an_opt_in_search_source_only() {
+    let catalog = fixture::catalog();
+    let source = catalog.source("deepseek").unwrap();
+    assert_eq!(source.key_provider, "deepseek");
+    assert_eq!(source.env, ["DEEPSEEK_API_KEY"]);
+    assert_eq!(source.max_count, Some(50));
+    assert!(source.keyed && source.searchable && !source.key_optional);
+    assert!(source.routes.is_empty());
+    let plugin = catalog.plugin("deepseek").unwrap();
+    assert!(!plugin.balance_supported);
+    assert!(plugin.scrape_channels.is_empty());
+    for route in &catalog.routes {
+        assert!(!route.sources.iter().any(|name| name == "deepseek"));
+    }
 }

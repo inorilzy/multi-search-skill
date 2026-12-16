@@ -186,9 +186,9 @@ CLI 是薄入口，agent 按 `skills/multi-search/SKILL.md` 选择工作流；�
 multi-search search --source deepseek --no-fetch -- 'site:api-docs.deepseek.com 网页搜索'
 ```
 
-这是 [独立 Search API](https://api-docs.deepseek.com/zh-cn/api/search/)，不是聊天模型的联网工具，无需选择模型。搜索只向 `https://api.deepseek.com/v1/tools/search` 发送搜索词、条数（默认 10，上限 50）和 `need_content: false`，不额外传原问题或定位 IP。每条查询最长 128 个 Unicode 字符，超出会截断并提示。摘要不是全文，原生评分只作为 `provider_ranks[].native_score` 展示，不替代 RRF 或模型重排。
+这是 [独立 Search API](https://api-docs.deepseek.com/zh-cn/api/search/)，不是聊天模型的联网工具，无需选择模型。DeepSeek 适配器向 `https://api.deepseek.com/v1/tools/search` 只发送搜索词、条数（默认 10，上限 50）和 `need_content: false`，不额外传原问题或定位 IP。每条查询最长 128 个 Unicode 字符，超出会截断并提示。摘要不是全文，原生评分只作为 `provider_ranks[].native_score` 展示，不替代 RRF 或模型重排。
 
-按[官方计费说明](https://api-docs.deepseek.com/zh-cn/guides/search/)，每 1,000 次 HTTP 200 且结果非空的独立搜索收费 5 元，返回条数不影响单价。`--expand` 会增加查询次数。去掉 `--no-fetch` 后，入选网页仍走现有抓取链，可能向其他抓取服务发送网址并产生额外费用；本接入不调用 DeepSeek Fetch，也不会自动查询余额。
+按[官方计费说明](https://api-docs.deepseek.com/zh-cn/guides/search/)，每 1,000 次 HTTP 200 且结果非空的独立搜索收费 5 元，返回条数不影响单价。`--expand` 会增加查询次数。去掉 `--no-fetch` 后，入选网页仍走现有抓取链，可能向其他抓取服务发送网址并产生额外费用；本接入不调用 DeepSeek Fetch，也不会自动查询余额。若你另外开启了模型重排，`--no-fetch` 不会关闭重排。
 
 ### `route`（搜哪些源 / 场景）
 

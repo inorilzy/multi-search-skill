@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { Window } from 'happy-dom';
 import { mountSources } from '../ui/sources.js';
 
-const ALL = ['baidu', 'brave', 'parallel', 'tavily', 'exa', 'firecrawl', 'serpapi', 'github_repos', 'hackernews', 'stackoverflow', 'sov2ex', 'twitter'];
-const KEYED = [...ALL.slice(0, 8), 'stackoverflow'];
+const ALL = ['baidu', 'brave', 'parallel', 'tavily', 'exa', 'deepseek', 'firecrawl', 'serpapi', 'github_repos', 'hackernews', 'stackoverflow', 'sov2ex', 'twitter'];
+const KEYED = ALL.filter(source => !['hackernews', 'sov2ex', 'twitter'].includes(source));
 
 const absent = { source: '', store: { state: 'absent', saved_at: null, error: '' }, effective_source: 'none', key_application_available: false };
 const settings = (overrides = {}) => ({ route: 'default', timeout: 60, disabled_sources: [], twitter_cookies_path: null, route_ok: true, ...overrides });
@@ -48,7 +48,7 @@ test('sources page lists every allowlisted source once and mounts only the selec
   await pick(root, 'stackoverflow');
   assert.match(detailOf(root).textContent, /无需 API Key 也能使用/, 'an optional key says the source works without one');
 
-  for (const name of ALL.slice(8).filter(name => !KEYED.includes(name))) {
+  for (const name of ALL.filter(name => !KEYED.includes(name))) {
     await pick(root, name);
     const detail = detailOf(root);
     assert.ok(detail.querySelector('[data-action="test"]'), `${name} detail exposes a test control`);
@@ -98,7 +98,7 @@ test('per-source test outcomes map to their own source and never leak into a reb
   window.close();
 });
 
-test('all twelve searchable providers expose independent explicit test controls', async () => {
+test('all thirteen searchable providers expose independent explicit test controls', async () => {
   const { window, root } = setup();
   const called = [];
   const api = {
@@ -115,7 +115,7 @@ test('all twelve searchable providers expose independent explicit test controls'
     assert.match(detail.querySelector('[data-status="test"]').textContent, /测试成功/);
     assert.equal(detail.querySelector('[data-info="test"]').textContent, name);
   }
-  assert.equal(new Set(called).size, 12);
+  assert.equal(new Set(called).size, 13);
   mounted.dispose();
   window.close();
 });
@@ -169,11 +169,11 @@ test('overview, search, filters and keyboard shortcut use real source state', as
   assert.equal(root.querySelector('[data-stat="enabled"]').textContent, '10');
   assert.equal(root.querySelector('[data-stat="configured"]').textContent, '1');
   // GitHub, Stack Overflow and Jina work without a key, so they are not "未配置".
-  assert.equal(root.querySelector('[data-stat="absent"]').textContent, '7');
+  assert.equal(root.querySelector('[data-stat="absent"]').textContent, '8');
   assert.equal(root.querySelectorAll('[data-source-row][data-expanded="true"]').length, 0, 'entering the page expands nothing');
   root.querySelector('[data-filter="unconfigured"]').click();
   const visible = () => [...root.querySelectorAll('[data-source-row]')].filter(row => !row.hidden);
-  assert.equal(visible().length, 7);
+  assert.equal(visible().length, 8);
   assert.ok(!visible().some(row => ['stackoverflow', 'github_repos', 'jina'].includes(row.dataset.sourceRow)));
   assert.ok(!visible().some(row => row.dataset.sourceRow === 'hackernews'));
   const search = root.querySelector('[data-search]');
@@ -374,7 +374,7 @@ test('every row test and expand control exposes its source in the accessible nam
     settingsView: async () => settings(),
     credentialStatus: async () => absent,
   });
-  const labels = { baidu: 'Baidu AI 搜索', brave: 'Brave 搜索', parallel: 'Parallel', tavily: 'Tavily', exa: 'Exa', firecrawl: 'Firecrawl', serpapi: 'SerpAPI', github_repos: 'GitHub', hackernews: 'Hacker News', stackoverflow: 'Stack Overflow', sov2ex: 'V2EX', twitter: 'Twitter / X' };
+  const labels = { baidu: 'Baidu AI 搜索', brave: 'Brave 搜索', parallel: 'Parallel', tavily: 'Tavily', exa: 'Exa', deepseek: 'DeepSeek', firecrawl: 'Firecrawl', serpapi: 'SerpAPI', github_repos: 'GitHub', hackernews: 'Hacker News', stackoverflow: 'Stack Overflow', sov2ex: 'V2EX', twitter: 'Twitter / X' };
   for (const [source, label] of Object.entries(labels)) {
     const row = root.querySelector(`[data-source-row="${source}"]`);
     assert.equal(row.querySelector('[data-row-test]').getAttribute('aria-label'), `测试 ${label}`, source);

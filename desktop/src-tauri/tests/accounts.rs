@@ -41,6 +41,14 @@ fn recorded_args(invoke: impl FnOnce(&DesktopManager)) -> Value {
 }
 
 #[test]
+fn deepseek_can_use_the_existing_account_enrollment_path() {
+    let args = recorded_args(|manager| {
+        manager.accounts_add("deepseek", "工作用").unwrap();
+    });
+    assert_eq!(args, json!(["accounts", "add", "deepseek", "--name=工作用", "--format", "json"]));
+}
+
+#[test]
 fn invalid_providers_never_start_cli_discovery() {
     let mut profile = common::Profile::new();
     let marker = profile.root.join("started");

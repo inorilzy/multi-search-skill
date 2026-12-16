@@ -247,6 +247,26 @@ fn main() {
             .unwrap();
         thread::sleep(Duration::from_secs(60));
     }
+    if env::var("FIXTURE_DEEPSEEK_PROBE").as_deref() == Ok("1") {
+        let source = args.iter().position(|arg| arg == "--source").and_then(|i| args.get(i+1));
+        let selected = env::var("DEEPSEEK_API_KEY").unwrap_or_default();
+        let isolated = args.iter().any(|arg| arg == "--no-fetch")
+            && args.iter().any(|arg| arg == "--no-state")
+            && env::var("TAVILY_API_KEY").is_err()
+            && env::var("MULTI_SEARCH_CONFIG").ok()
+                .and_then(|p| std::fs::read_to_string(p).ok()).as_deref() == Some("{}")
+            && env::var("HOME").ok()
+                .is_some_and(|home| !std::path::Path::new(&home).join(".multi-search/keys.json").exists());
+        let error = if source.map(String::as_str) == Some("deepseek") && isolated {
+            match selected.as_str() {
+                "synthetic-deepseek-env" => "invalid",
+                "synthetic-deepseek-file" => "quota_exhausted",
+                _ => "error",
+            }
+        } else { "error" };
+        println!(r#"{{"provider_status":[{{"source":"deepseek","status":"failed","errors":[{{"error_type":"{error}","error":"echo {selected}"}}]}}]}}"#);
+        return;
+    }
     if query == "env" {
         // Report which variable names reached the child, so tests can assert the minimal environment.
         let mut names: Vec<String> = env::vars().map(|(name, _)| name).collect();
