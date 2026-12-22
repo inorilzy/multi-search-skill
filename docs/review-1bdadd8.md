@@ -14,19 +14,27 @@
 
 本区独立于下方历史审查快照，用于记录各批次的实际处理与验收状态。本轮仅处理 P0（第一批高影响修复）并补充离线回归测试，其余中/低影响项、待验证项及排除项当前仅作记录，不修改代码，不使用真实凭据或外部服务。
 
+> **当前阶段说明：** 三个 P0 修复提交均已合入集成分支（基准 `b4ddeef` 至 `1024057`，共 11 个变更文件，未混入 M01–M12、L01–L07 或 V01–V07 的后续批次代码修改）。独立最终验收尚未完成，本区**不预宣告最终验收通过**。
+
 ### P0 修复跟踪（第一批）
 
-| 编号 | 问题摘要 | 当前状态 | 目标修复范围 | 实际处理与验证记录 |
-|---|---|---|---|---|
-| **H01** | 受管 Skill 更新会遗漏并可能删除 `agents/` 下的用户文件（含卸载保留预览漏报） | 待修复 | 更新时保护 `agents/` 下自定义文件并补离线回归测试 | 尚未修复 |
-| **H02** | X 帖子正文缓存未按实际登录身份隔离 | 待修复 | 按实际 X 会话隔离正文缓存并补离线回归测试 | 尚未修复 |
-| **H03** | 首次导入 X Cookie 会遮蔽已有用户 JSON 设置 | 待修复 | 首次导入 Cookie 保留已有 JSON 配置并补离线回归测试 | 尚未修复 |
+| 编号 | 问题摘要 | 当前状态 | 变更位置与提交 | 回归测试位置 | 已运行结果与未验证限制 |
+|---|---|---|---|---|---|
+| **H01** | 受管 Skill 更新会遗漏并可能删除 `agents/` 下的用户文件（含卸载保留预览漏报） | 已提交修复与回归测试（Rust 测试本机未运行，待独立最终验收） | 提交 `05cc98d`（集成 `e021a08`）：`desktop/src-tauri/src/skill_common.rs` 新增 `managed_parent_dirs_from()` / `managed_parent_dirs()` 并在 `safe_managed_paths()` 统一校验全部受管父目录与祖先；`desktop/src-tauri/src/skill_manage.rs` 重构 `unknown_entries()` 递归清点全部受管父目录、复制用户文件前补建父目录、透传 `Unknown` 阻断原因，卸载按受管父目录由深到浅非递归删空目录 | `desktop/src-tauri/src/skill_manage.rs` 单元测试（`unknown_entries_discovers_unmanaged_items_across_all_managed_parent_dirs`）；`desktop/src-tauri/tests/skill_manage.rs:549–1014`（8 项：过期更新、确认覆盖、卸载预览与保留、Unix 符号链接/链接目录/不可读目录/不可读文件、Windows junction） | **未在本机运行 Rust 测试**：本机缺少 `cargo` / `rustc` 与 Xcode 命令行工具链（`cargo: command not found`），当前仅静态核对实现与测试；Windows junction 用例需 Windows 环境验证；未在真实 Tauri 宿主端到端运行 |
+| **H02** | X 帖子正文缓存未按实际登录身份隔离 | 已提交修复并通过离线单测（待独立最终验收） | 提交 `7af8f82`（集成 `1024057`）：`multi_search_mcp/src/plugins/base.py` 新增 `PlatformScraperSpec.cache_identity` 与 `cache_scope()`；`multi_search_mcp/src/plugins/builtin/twitter.py` 新增 `_twitter_cache_identity()` 按抓取器凭据顺序与 `load_twitter_cookies()` 计算有效会话 SHA-256 不可逆指纹，身份不可靠返回 `None` 禁复用；`multi_search_mcp/src/scrape/fetch.py` 在 `_scope_keys()` 纳入匹配平台凭据并经 `cache_scope()` 隔离缓存（保持通用通道与显式 `source_id` 历史读取语义不变） | `tests/test_h02_twitter_cache_isolation.py`（10 项：直接 URL 与非 Twitter 来源 Cookie 轮换/删除、同路径文件原位覆写/删除、不可靠身份禁复用、等价规整与无关凭据轮换复用、旧版缓存不误复用、显式 `source_id` 历史读取、环境变量覆盖与默认路径、非 Twitter 通道不变、过期重抓） | **离线单测通过**（使用本机随附 Python 3.12）：`test_h02_twitter_cache_isolation.py` 10/10 通过；联合 `test_fetch_url_cache.py`、`test_twitter_fetch_flow.py`、`test_config_db.py` 35/35 通过；`test_architecture_regressions.py` + `test_docs_sync.py` 22/22 通过。**限制**：仅离线合成 Cookie 与桩抓取器验证，未使用真实 X 凭据、真实受限帖子或外部网络 |
+| **H03** | 首次导入 X Cookie 会遮蔽已有用户 JSON 设置 | 已提交修复与回归测试（Rust 测试本机未运行，待独立最终验收） | 提交 `93567b4`（集成 `7e90101`）：`desktop/src-tauri/src/settings.rs` 开放 `pub(crate) fn read_write_base()` 并在 `read_legacy_object()` 去除前导 UTF-8 BOM（`\u{feff}`）；`desktop/src-tauri/src/cookie.rs` 的 `set_configured()` 在 `IMMEDIATE` 事务内统一通过 `settings::read_write_base()` 继承已有 `~/.multi-search/multi-search-config.json`，首次导入即使路径相同也写入首条记录，无变更删除不新建记录 | `desktop/src-tauri/tests/cookies.rs:244–477`（4 项：含 UTF-8 BOM 用户 JSON 首次导入继承与原文件不变及同路径首次建行、已有 SQLite 记录优先、无/损坏 JSON 不改动原文件、`MULTI_SEARCH_CONFIG` 隔离及损坏库/触发器回滚与删除场景）；`desktop/src-tauri/tests/settings.rs:1419–1435`（`first_save_inherits_utf8_bom_user_json`） | **未在本机运行 Rust 测试**：本机缺少 `cargo` / `rustc` 与 Xcode 命令行工具链（仅离线通过 Python 侧 `tests/test_config_db.py` 9/9）。**限制**：尚未运行 Rust 测试、真实 Tauri 宿主导入及跨 Rust 写入到 Python CLI 读取的联合端到端验证；另有下方单独记录的既有部分提交风险未在 H03 解决 |
+
+### 单独记录的原有风险与本轮未验证边界
+
+- **Cookie 文件替换早于数据库提交（既有风险，对应 M03，非 H03 已解决范围）：** 静态复核 `desktop/src-tauri/src/cookie.rs:191–195`（`import`）及 `202–212`（`delete`）确认，受管 Cookie 文件的原子替换或删除仍早于 `set_configured()` 中的 SQLite 打开与事务提交。若数据库打开、读取或 SQL 提交失败，事务回滚仅覆盖数据库，磁盘上的 Cookie 文件可能已被替换或删除。此项为审查清单已有风险 **M03**，**不属于 H03 首次配置迁移已解决的范围**，后续批次另行处理。
+- **本机运行环境限制：** 当前主机未安装 `cargo` / `rustc` 及 Xcode Command Line Tools，H01 与 H03 的 Rust 变更及新增测试均未在本机编译执行；H01 的 Windows junction 用例（`#[cfg(windows)]`）亦未在 Windows 环境运行。
+- **离线验证边界：** 本轮核对仅执行离线 Python 单元测试，未使用真实凭据、真实浏览器会话、真实 Tauri 宿主界面或外部网络服务。
 
 ### 其余审查项跟踪（当前批次仅记录）
 
 | 分类 | 包含编号与子项 | 当前状态 | 说明 |
 |---|---|---|---|
-| **中影响（M01–M12）** | M01、M02、M03、M04、M05、M06（M06a、M06b、M06c）、M07（M07a、M07b）、M08、M09（M09a、M09b）、M10（M10a、M10b）、M11（M11a、M11b、M11c）、M12 | 仅记录（暂不修改） | 留待后续批次处理 |
+| **中影响（M01–M12）** | M01、M02、M03、M04、M05、M06（M06a、M06b、M06c）、M07（M07a、M07b）、M08、M09（M09a、M09b）、M10（M10a、M10b）、M11（M11a、M11b、M11c）、M12 | 仅记录（暂不修改） | 留待后续批次处理（含上述 M03 Cookie 文件与数据库部分提交风险） |
 | **低影响与维护（L01–L07）** | L01（L01a、L01b）、L02、L03（L03a、L03b）、L04、L05、L06（L06a、L06b、L06c、L06d、L06e、L06f、L06g、L06h）、L07 | 仅记录（暂不修改） | 留待后续批次处理 |
 | **待验证风险（V01–V07）** | V01（V01a、V01b）、V02、V03（V03a、V03b）、V04、V05、V06、V07 | 仅记录（待专项验证） | 尚缺运行证据，本轮不改代码 |
 | **排除项与分歧裁决（E01–E08）** | E01、E02、E03、E04、E05、E06、E07、E08 | 已归档（不作缺陷处理） | 保留裁决与范围澄清依据 |
