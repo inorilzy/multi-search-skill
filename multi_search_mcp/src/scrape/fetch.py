@@ -114,7 +114,7 @@ def run_fetch_source(
     if cached is not None and not retention.persist_body:
         content_store.delete_source(source_id)
         cached = None
-    cache_scope = ""
+    cache_scope, platform_credential = "", None
     runtime_keys = keys
     if cached is None:
         if resolved_config is None:
@@ -125,11 +125,11 @@ def run_fetch_source(
                 # Hash only body-affecting credentials, not unrelated search keys.
                 scope_backends = list(request.backends or configured_scrape_backends(resolved_config))
                 scoped_keys = _scope_keys(runtime_keys, source_providers, scope_backends, platform_spec)
-                cache_scope = (
-                    platform_spec.cache_scope(runtime_keys, source_providers, scope_backends, scoped_keys)
-                    if platform_spec is not None else hashlib.sha256(json.dumps({
+                cache_scope, platform_credential = (
+                    platform_spec.resolve_cache_context(runtime_keys, source_providers, scope_backends, scoped_keys)
+                    if platform_spec is not None else (hashlib.sha256(json.dumps({
                         "providers": sorted(source_providers), "backends": scope_backends, "keys": scoped_keys,
-                    }, sort_keys=True).encode("utf-8")).hexdigest()
+                    }, sort_keys=True).encode("utf-8")).hexdigest(), None)
                 )
                 if cache_scope:
                     cached = content_store.reuse_for_url(source_id, canonical_url=canonicalize_url(url), cache_scope=cache_scope)
@@ -158,8 +158,8 @@ def run_fetch_source(
     if prefetched_body:
         result = {"markdown": prefetched_body, "via": "provider:prefetch"}
     else:
-        if runtime_keys:
-            debug_log.add_secrets(credential_entries(runtime_keys))
+        if runtime_keys or platform_credential:
+            debug_log.add_secrets((credential_entries(runtime_keys or {}), platform_credential))
         result, updates, _scrape_chars = run_scrape_raw(
             ScrapeRequest(
                 url=url,
@@ -175,8 +175,8 @@ def run_fetch_source(
             scraper=scraper,
             keys=runtime_keys,
             config=resolved_config,
-            deadline=deadline,
-            runtime_timeout=runtime_timeout,
+            deadline=deadline, runtime_timeout=runtime_timeout,
+            platform_credential=platform_credential,
         )
     if result.get("error"):
         debug_log.log_fetch(source_id, url, fetch_started, how="scrape", backend=result.get("via"),

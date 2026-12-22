@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 
-from ..base import AuthMethod, PlatformScraperSpec, ProviderPlugin
+from ..base import AuthMethod, PlatformCredentialSnapshot, PlatformScraperSpec, ProviderPlugin
 
 _TWITTER_CREDENTIAL_ENTRIES = ('twitter_cookies_path', 'twitter', 'twitter_cookies')
 
@@ -16,13 +16,15 @@ def _scraper():
     return twitter
 
 
-def _twitter_cache_identity(keys: dict) -> str | None:
-    """Return an opaque SHA-256 fingerprint of the effective normalized X session.
+def _twitter_credential_snapshot(keys: dict) -> PlatformCredentialSnapshot | None:
+    """Resolve one normalized effective X cookie snapshot and its SHA-256 fingerprint.
 
     Uses the same credential lookup order and cookie loader as the X scraper so
     in-place cookie file replacements, deletions, and format variations are
-    reflected accurately. Returns ``None`` when no valid session can be resolved
-    so callers avoid cross-request cache reuse.
+    reflected accurately and the request's cache scope and scrape share one
+    normalized cookie snapshot without re-reading disk or mutating caller state.
+    Returns ``None`` when no valid session can be resolved so callers avoid
+    cross-request cache reuse.
     """
     from ...providers.xkit import load_twitter_cookies
 
@@ -50,7 +52,14 @@ def _twitter_cache_identity(keys: dict) -> str | None:
         )
     except (TypeError, ValueError):
         return None
-    return hashlib.sha256(b"twitter-session-v1\0" + canonical.encode("utf-8")).hexdigest()
+    identity = hashlib.sha256(b"twitter-session-v1\0" + canonical.encode("utf-8")).hexdigest()
+    return PlatformCredentialSnapshot(identity=identity, credential=json.loads(canonical))
+
+
+def _twitter_cache_identity(keys: dict) -> str | None:
+    """Return an opaque SHA-256 fingerprint of the effective normalized X session."""
+    snapshot = _twitter_credential_snapshot(keys)
+    return snapshot.identity if snapshot is not None else None
 
 
 def search_specs():
@@ -93,5 +102,6 @@ PLUGIN = ProviderPlugin(
         credential_entries=_TWITTER_CREDENTIAL_ENTRIES,
         cache_scope_prefix='twitter-detail-v1:',
         cache_identity=_twitter_cache_identity,
+        credential_snapshot=_twitter_credential_snapshot,
     ),
 )
