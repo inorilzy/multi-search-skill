@@ -27,8 +27,90 @@
 ### 单独记录的原有风险与本轮未验证边界
 
 - **Cookie 文件替换早于数据库提交（既有风险，对应 M03，非 H03 已解决范围）：** 静态复核 `desktop/src-tauri/src/cookie.rs:191–195`（`import`）及 `202–212`（`delete`）确认，受管 Cookie 文件的原子替换或删除仍早于 `set_configured()` 中的 SQLite 打开与事务提交。若数据库打开、读取或 SQL 提交失败，事务回滚仅覆盖数据库，磁盘上的 Cookie 文件可能已被替换或删除。此项为审查清单已有风险 **M03**，**不属于 H03 首次配置迁移已解决的范围**，后续批次另行处理。
-- **本机运行环境限制：** 当前主机未安装 `cargo` / `rustc` 及 Xcode Command Line Tools，H01（含 `99f3467` 权限探测测试加固）与 H03 的 Rust 变更及全部新增测试均未在本机编译执行；H01 的 Unix 受限/特权双路径与 Windows junction 用例（`#[cfg(windows)]`）亦未在对应目标环境运行。
-- **离线验证边界：** 本轮核对仅执行离线 Python 单元测试，未使用真实凭据、真实浏览器会话、真实 Tauri 宿主界面或外部网络服务。
+- **本机运行环境限制：** 当前主机（macOS 27.0 / Darwin 27.0.0 arm64）缺少 `cargo` / `rustc` / `rustup`、Xcode Command Line Tools（C 编译链接器）、Cargo 离线缓存及本地容器运行时，H01（含 `99f3467` 权限探测测试加固）与 H03 的 Rust 变更及全部新增测试均为 **`NOT_RUN`**；H01 的 Unix 受限/特权双路径与 Windows junction 用例（`#[cfg(windows)]`）亦未在对应目标环境运行，详情与可复制复测命令见下节。
+- **离线验证边界：** 本轮核对仅执行离线 Python 单元测试与 `git archive` 隔离对照，未使用真实凭据、真实用户配置、真实浏览器会话、真实 Tauri 宿主界面或外部网络服务。
+
+### 复验前提与基线对照诊断
+
+#### 1. Rust 离线复验前提（H01 / H03：`NOT_RUN`）
+
+- **实测平台：** `macOS 27.0 (Build 26A425)` / `Darwin 27.0.0 arm64`（仓库 `rust-toolchain.toml` 锁定通道 `1.99.1`）。
+- **工具链与环境核对：**
+  - **Rust / Cargo：** `rustc`、`cargo`、`rustup` 均未安装（`PATH` 及 `~/.cargo`、`~/.rustup`、`/opt/homebrew/bin`、`/usr/local/bin` 均缺失）。
+  - **C 编译 / 链接工具：** `/usr/bin/cc`、`/usr/bin/clang`、`/usr/bin/gcc`、`/usr/bin/ld` 仅为 macOS stub，`cc --version` 与 `xcode-select -p` 报未安装开发者工具，`/Library/Developer/CommandLineTools` 与 `/Applications/Xcode.app` 均不存在（`desktop/src-tauri/Cargo.toml` 启用了 `rusqlite` `bundled` 特性，编译链接需要可用 C 工具链）。
+  - **离线缓存：** `CARGO_HOME` 未设置，`~/.cargo` 与 `/usr/local/cargo` 均不存在；仓库仅有 `desktop/src-tauri/Cargo.lock`，不含 `.cargo/config.toml` 或 `vendor/`。
+  - **本地容器：** `docker`、`podman`、`nerdctl`、`colima`、`limactl`、`orb` 均未安装，`/Applications` 中亦无 Docker、OrbStack、Podman Desktop 或 Rancher Desktop。
+- **执行结论：** H01 与 H03 的全部 Rust 单元及集成测试本机无法编译执行，统一记为 **`NOT_RUN`**。
+- **可复制的离线复测命令**（需在已安装 Rust 工具链与 C 链接器，且预先以 `cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml` 或本地 vendor 缓存备齐依赖的环境执行）：
+
+```bash
+# H01：受管父目录清点单元测试 + Skill 管理集成测试（Unix/通用，不含 Windows junction）
+cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml \
+  --no-default-features --features test-fixtures \
+  --lib skill_manage::tests::unknown_entries_discovers_unmanaged_items_across_all_managed_parent_dirs
+cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml \
+  --no-default-features --features test-fixtures \
+  --test skill_manage
+
+# H03：首次导入 Cookie 继承用户 JSON + UTF-8 BOM 设置保存集成测试
+cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml \
+  --no-default-features --features test-fixtures \
+  --test cookies
+cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml \
+  --no-default-features --features test-fixtures \
+  --test settings first_save_inherits_utf8_bom_user_json
+```
+
+- **Windows junction 专项（单列，`NOT_RUN`）：** `desktop/src-tauri/tests/skill_manage.rs:1049–1085` 中的 `linked_agents_junction_never_modifies_external_files` 仅在 `#[cfg(windows)]` 下编译并调用 `cmd.exe /C mklink /J`，非 Windows 宿主无法覆盖，须在 Windows 环境单独复测：
+
+```powershell
+cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml `
+  --no-default-features --features test-fixtures `
+  --test skill_manage linked_agents_junction_never_modifies_external_files
+```
+
+#### 2. Python 基线对照（`1bdadd8` vs `98004d3`：`tests/test_mcp_architecture.py`）
+
+使用 `git archive` 分别导出 `1bdadd8` 与 `98004d3` 至临时目录，在清空环境（`env -i`）+ 临时 `HOME` + 内置 `Python 3.12.14` 下离线对比（全程不接触真实凭据、用户配置或外部服务）；`git diff 1bdadd8..98004d3` 确认 `tests/test_mcp_architecture.py`、`multi_search_mcp/src/support/config.py`、`scripts/test_isolation.py`、`scripts/run_tests.py` 与 `multi-search-config.json` 均无变更。
+
+| 运行条件 | `1bdadd8` 实测结果 | `98004d3` 实测结果 | 关键观察 |
+|---|---|---|---|
+| 临时空 `HOME` 整模块（`unittest tests.test_mcp_architecture`） | 76 项中 1 项失败（`exit 1`） | 76 项中 1 项失败（`exit 1`） | 唯一失败均为 `PluginEntryLayerTests.test_load_config_missing_default_returns_empty_without_raising` |
+| 临时空 `HOME` 单跑重点用例 | 1/1 FAIL（`exit 1`） | 1/1 FAIL（`exit 1`） | `resolve_config_path_source()` 落回 `dev_fallback`（仓库根 `multi-search-config.json`），返回 9 键非空字典而非 `{}` |
+| 仓库隔离入口整模块（`isolated_test_environment` + `assert_clean()`） | 76/76 OK（`exit 0`） | 76/76 OK（`exit 0`） | 网络隔离无违规 |
+| 仓库隔离入口单跑重点用例 | 1/1 OK（`exit 0`） | 1/1 OK（`exit 0`） | `resolve_config_path_source()` 命中 `user`，读到隔离器预写的 `{}` |
+
+- **根因与定性：** `tests/test_mcp_architecture.py:1358–1361` 仅 mock 了 `config_module.resolve_config_path`，但 `multi_search_mcp/src/support/config.py:168–177` 的 `load_config()` 直接调用 `resolve_config_path_source()`，导致 mock 未生效。临时空 `HOME` 下无用户 JSON/SQLite 时落回源码树 `multi-search-config.json`（`dev_fallback`）而断言失败；仓库隔离入口 `scripts/test_isolation.py:561–568`（被 `scripts/run_tests.py` 调用）会在临时 `$HOME/.multi-search/multi-search-config.json` 预写 `{}\n` 并初始化空 `settings` 表，因而命中 `source="user"` 并返回 `{}`。两提交实测完全一致，确认该现象为 **`1bdadd8` 基线既有测试/隔离行为**，非本轮 P0 修复引入的回归。
+- **可复制复测命令：**
+
+```bash
+# 在临时目录用 git archive 导出目标提交（REV=1bdadd8 或 98004d3），使用内置 Python 离线复现：
+TMP=$(mktemp -d) && mkdir -p "$TMP/repo" "$TMP/home"
+git archive "$REV" | tar -x -C "$TMP/repo"
+# 1) 临时空 HOME 整模块 / 单跑重点用例（预期均复现 dev_fallback 失败）
+(cd "$TMP/repo" && env -i PATH="$PATH" HOME="$TMP/home" USERPROFILE="$TMP/home" \
+  "$PY" -B -m unittest tests.test_mcp_architecture)
+(cd "$TMP/repo" && env -i PATH="$PATH" HOME="$TMP/home" USERPROFILE="$TMP/home" \
+  "$PY" -B -m unittest tests.test_mcp_architecture.PluginEntryLayerTests.test_load_config_missing_default_returns_empty_without_raising -v)
+# 2) 仓库隔离入口整模块 / 单跑复测（预期 76/76 OK 与 1/1 OK）
+(cd "$TMP/repo" && env -i PATH="$PATH" HOME="$TMP/home" USERPROFILE="$TMP/home" \
+  "$PY" -B - <<'PY'
+import sys, unittest
+from pathlib import Path
+root = Path.cwd()
+sys.path.insert(0, str(root))
+from scripts.test_isolation import isolated_test_environment
+with isolated_test_environment(source_root=root) as iso:
+    for target in (
+        "tests.test_mcp_architecture",
+        "tests.test_mcp_architecture.PluginEntryLayerTests.test_load_config_missing_default_returns_empty_without_raising",
+    ):
+        res = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.loadTestsFromName(target))
+        assert res.wasSuccessful(), target
+    iso.assert_clean()
+PY
+)
+```
 
 ### 其余审查项跟踪（当前批次仅记录）
 
