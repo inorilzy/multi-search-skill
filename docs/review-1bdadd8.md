@@ -14,60 +14,62 @@
 
 本区独立于下方历史审查快照，用于记录各批次的实际处理与验收状态。本轮仅处理 P0（第一批高影响修复）并补充离线回归测试，其余中/低影响项、待验证项及排除项当前仅作记录，不修改代码，不使用真实凭据或外部服务。
 
-> **当前阶段说明：** 三个 P0 修复及补充加固提交均已合入集成分支（基准 `b4ddeef` 至 `3713b39`，共 12 个代码/测试变更文件及本跟踪清单，未混入 M01–M12、L01–L07 或 V01–V07 的后续批次代码修改）。独立最终验收尚未完成，本区**不预宣告最终验收通过**。
+> **当前阶段说明：** 三个 P0 修复及补充加固提交均已合入集成分支（基准 `b4ddeef` 至 `98013ae`，共 12 个代码/测试变更文件及本跟踪清单，未混入 M01–M12、L01–L07 或 V01–V07 的后续批次代码修改）。H01/H03 的 macOS 本机 Rust 单元及集成测试已完成复测通过（158/158），Windows/Linux 平台专项与真实宿主端到端仍未运行；独立最终验收尚未完成，本区**不预宣告最终验收通过**。
 
 ### P0 修复跟踪（第一批）
 
 | 编号 | 问题摘要 | 当前状态 | 变更位置与提交 | 回归测试位置 | 已运行结果与未验证限制 |
 |---|---|---|---|---|---|
-| **H01** | 受管 Skill 更新会遗漏并可能删除 `agents/` 下的用户文件（含卸载保留预览漏报） | 已提交修复与权限探测测试加固（Rust 测试本机未运行，待独立最终验收） | 修复提交 `05cc98d`（集成 `e021a08`）：`desktop/src-tauri/src/skill_common.rs` 新增 `managed_parent_dirs_from()` / `managed_parent_dirs()` 并在 `safe_managed_paths()` 统一校验全部受管父目录与祖先；`desktop/src-tauri/src/skill_manage.rs` 重构 `unknown_entries()` 递归清点全部受管父目录、复制用户文件前补建父目录、透传 `Unknown` 阻断原因，卸载按受管父目录由深到浅非递归删空目录。测试加固提交 `99f3467`（集成 `1d067e5`）：`desktop/src-tauri/tests/skill_manage.rs` 将两项 Unix 权限用例改为 `RestoreMode` 保护下的实际访问探测（`agents/` 改设为 `0o311` 并以 `fs::read_dir` 探测、用户文件以 `fs::read` 探测）：实际触发 `PermissionDenied` 时保留阻断/失败断言，特权进程（如 `root` / `CAP_DAC_READ_SEARCH`）或忽略 POSIX 权限位文件系统绕过时校验正常更新与权限恢复，遇到非预期 I/O 错误直接 panic | `desktop/src-tauri/src/skill_manage.rs` 单元测试（`unknown_entries_discovers_unmanaged_items_across_all_managed_parent_dirs`）；`desktop/src-tauri/tests/skill_manage.rs:550–1085`（8 项：过期更新、确认覆盖、卸载预览与保留、Unix 符号链接/链接目录、带实际权限探测的不可读目录/不可读文件、Windows junction） | **未在本机运行 Rust 测试**：本机缺少 `cargo` / `rustc` 与 Xcode 命令行工具链（`cargo` / `rustc` 均不存在），`05cc98d` 与 `99f3467` 的全部 Rust 实现与权限探测测试均未在本机编译执行，当前仅完成源码静态核对；Unix 受限/特权双路径与 Windows junction 用例（`#[cfg(windows)]`）尚未在目标环境实测；未在真实 Tauri 宿主端到端运行 |
+| **H01** | 受管 Skill 更新会遗漏并可能删除 `agents/` 下的用户文件（含卸载保留预览漏报） | 已提交修复与权限探测测试加固，macOS 本机 Rust 回归通过（Windows/Linux 与真实宿主未运行，待独立最终验收） | 修复提交 `05cc98d`（集成 `e021a08`）：`desktop/src-tauri/src/skill_common.rs` 新增 `managed_parent_dirs_from()` / `managed_parent_dirs()` 并在 `safe_managed_paths()` 统一校验全部受管父目录与祖先；`desktop/src-tauri/src/skill_manage.rs` 重构 `unknown_entries()` 递归清点全部受管父目录、复制用户文件前补建父目录、透传 `Unknown` 阻断原因，卸载按受管父目录由深到浅非递归删空目录。测试加固提交 `99f3467`（集成 `1d067e5`）：`desktop/src-tauri/tests/skill_manage.rs` 将两项 Unix 权限用例改为 `RestoreMode` 保护下的实际访问探测（`agents/` 改设为 `0o311` 并以 `fs::read_dir` 探测、用户文件以 `fs::read` 探测）：实际触发 `PermissionDenied` 时保留阻断/失败断言，特权进程（如 `root` / `CAP_DAC_READ_SEARCH`）或忽略 POSIX 权限位文件系统绕过时校验正常更新与权限恢复，遇到非预期 I/O 错误直接 panic | `desktop/src-tauri/src/skill_manage.rs` 单元测试（`unknown_entries_discovers_unmanaged_items_across_all_managed_parent_dirs`）；`desktop/src-tauri/tests/skill_manage.rs:550–1085`（8 项：过期更新、确认覆盖、卸载预览与保留、Unix 符号链接/链接目录、带实际权限探测的不可读目录/不可读文件、Windows junction） | **macOS 本机 Rust 测试通过**（基于 `98013ae`，`rustc 1.99.1` / `cargo 1.99.1` / Apple Clang `21.0.0`；注：此前 `a7fbbc3` 阶段因缺工具链曾记 `NOT_RUN`）：`--lib` 63/63 通过（含 H01 新增单测）；`--test skill_manage` 24/24 通过（含全部 7 项 macOS/Unix H01 集成用例；当前非特权用户 `uid=501` 下 `0o311`/`0o000` 均实测返回 `PermissionDenied`，命中受限阻断/中止路径）。**未验证限制（`NOT_RUN`，不计通过）**：两项权限探测用例的特权绕过路径（`root` / `CAP_DAC_READ_SEARCH`）未触发；Windows junction 用例 `linked_agents_junction_never_modifies_external_files`（`#[cfg(windows)]`）在 macOS 未编译执行；Linux/Windows 平台及真实 Tauri 宿主端到端未运行 |
 | **H02** | X 帖子正文缓存未按实际登录身份隔离 | 已提交修复、一次快照加固并通过离线单测（待独立最终验收） | 初始修复 `7af8f82`（集成 `1024057`）：`multi_search_mcp/src/plugins/base.py` 新增 `PlatformScraperSpec.cache_identity` 与 `cache_scope()`；`multi_search_mcp/src/plugins/builtin/twitter.py` 新增 `_twitter_cache_identity()` 计算有效会话 SHA-256 不可逆指纹，身份不可靠返回 `None` 禁复用；`multi_search_mcp/src/scrape/fetch.py` 在 `_scope_keys()` 纳入匹配平台凭据并隔离缓存。一次快照加固 `2eab75e`（集成 `3713b39`）：`multi_search_mcp/src/plugins/base.py` 新增 `PlatformCredentialSnapshot` 与 `PlatformScraperSpec.resolve_credential_snapshot()` / `resolve_cache_context()`；`multi_search_mcp/src/plugins/builtin/twitter.py` 新增 `_twitter_credential_snapshot()` 一次读取并产出规范化 Cookie 副本与指纹；`multi_search_mcp/src/scrape/fetch.py` 与 `multi_search_mcp/src/scrape/service.py` 经 `platform_credential` 在单次请求内复用该快照（同步登记日志脱敏且不修改共享 `config`/`keys`），消除作用域计算与抓取之间文件轮换的 TOCTOU 串号缓存污染 | `tests/test_h02_twitter_cache_isolation.py`（14 项：原有 10 项覆盖直接 URL 与非 Twitter 来源 Cookie 轮换/删除、同路径原位覆写/删除、不可靠身份禁复用、等价规整与无关凭据轮换复用、旧版缓存不误复用、显式 `source_id` 历史读取、环境变量覆盖与默认路径、非 Twitter 通道不变、过期重抓；新增 4 项覆盖显式路径、默认 `~/.mcp-twikit/cookies.json`、显式 `keys` 优先级路径的请求中 A→B 轮换一次快照 TOCTOU 回归，以及作用域计算时缺 Cookie 后续出现不写入可复用缓存） | **离线单测通过**（使用本机随附 Python 3.12.14，基于 `3713b39` 实测）：`tests/test_h02_twitter_cache_isolation.py` 14/14 通过（含 4 项一次快照与请求中轮换回归）；联合 `test_fetch_url_cache.py`、`test_twitter_fetch_flow.py`、`test_config_db.py` 39/39 通过；`test_architecture_regressions.py` + `test_docs_sync.py` 22/22 通过。**限制**：仅离线合成 Cookie 与桩抓取器验证，未使用真实 X 凭据、真实受限帖子或外部网络 |
-| **H03** | 首次导入 X Cookie 会遮蔽已有用户 JSON 设置 | 已提交修复与回归测试（Rust 测试本机未运行，待独立最终验收） | 提交 `93567b4`（集成 `7e90101`）：`desktop/src-tauri/src/settings.rs` 开放 `pub(crate) fn read_write_base()` 并在 `read_legacy_object()` 去除前导 UTF-8 BOM（`\u{feff}`）；`desktop/src-tauri/src/cookie.rs` 的 `set_configured()` 在 `IMMEDIATE` 事务内统一通过 `settings::read_write_base()` 继承已有 `~/.multi-search/multi-search-config.json`，首次导入即使路径相同也写入首条记录，无变更删除不新建记录 | `desktop/src-tauri/tests/cookies.rs:244–477`（4 项：含 UTF-8 BOM 用户 JSON 首次导入继承与原文件不变及同路径首次建行、已有 SQLite 记录优先、无/损坏 JSON 不改动原文件、`MULTI_SEARCH_CONFIG` 隔离及损坏库/触发器回滚与删除场景）；`desktop/src-tauri/tests/settings.rs:1419–1435`（`first_save_inherits_utf8_bom_user_json`） | **未在本机运行 Rust 测试**：本机缺少 `cargo` / `rustc` 与 Xcode 命令行工具链（仅离线通过 Python 侧 `tests/test_config_db.py` 9/9，Python 3.12.14 复核）。**限制**：尚未运行 Rust 测试、真实 Tauri 宿主导入及跨 Rust 写入到 Python CLI 读取的联合端到端验证；另有下方单独记录的既有风险（受管 Cookie 文件替换/删除早于数据库提交、失败时回滚仅限数据库，对应 M03，不在 H03 已解决范围内） |
+| **H03** | 首次导入 X Cookie 会遮蔽已有用户 JSON 设置 | 已提交修复与回归测试，macOS 本机 Rust 回归通过（Windows/Linux 与真实宿主未运行，待独立最终验收） | 提交 `93567b4`（集成 `7e90101`）：`desktop/src-tauri/src/settings.rs` 开放 `pub(crate) fn read_write_base()` 并在 `read_legacy_object()` 去除前导 UTF-8 BOM（`\u{feff}`）；`desktop/src-tauri/src/cookie.rs` 的 `set_configured()` 在 `IMMEDIATE` 事务内统一通过 `settings::read_write_base()` 继承已有 `~/.multi-search/multi-search-config.json`，首次导入即使路径相同也写入首条记录，无变更删除不新建记录 | `desktop/src-tauri/tests/cookies.rs:244–477`（4 项：含 UTF-8 BOM 用户 JSON 首次导入继承与原文件不变及同路径首次建行、已有 SQLite 记录优先、无/损坏 JSON 不改动原文件、`MULTI_SEARCH_CONFIG` 隔离及损坏库/触发器回滚与删除场景）；`desktop/src-tauri/tests/settings.rs:1419–1435`（`first_save_inherits_utf8_bom_user_json`） | **macOS 本机 Rust 测试通过**（基于 `98013ae`，`rustc 1.99.1` / `cargo 1.99.1` / Apple Clang `21.0.0`；注：此前 `a7fbbc3` 阶段因缺工具链曾记 `NOT_RUN`）：`--test cookies` 12/12 通过（含 H03 全部 4 项新增用例）；`--test settings` 59/59 通过（含 `first_save_inherits_utf8_bom_user_json`；补入 Python 3.12.14 `python` 入口后，2 项 `1bdadd8` 既有 Rust/Python 互操作用例一并通过）；此前另已离线通过 Python 侧 `tests/test_config_db.py` 9/9。**未验证限制（`NOT_RUN`，不计通过）**：Windows/Linux 平台 Rust 套件未运行；尚未在真实 Tauri 宿主执行导入及 `cookie::import` 写入后由真实 Python CLI 读取的端到端验收；另有下方单独记录的既有风险（受管 Cookie 文件替换/删除早于数据库提交、失败时回滚仅限数据库，对应 M03，不在 H03 已解决范围内） |
 
 ### 单独记录的原有风险与本轮未验证边界
 
 - **Cookie 文件替换早于数据库提交（既有风险，对应 M03，非 H03 已解决范围）：** 静态复核 `desktop/src-tauri/src/cookie.rs:191–195`（`import`）及 `202–212`（`delete`）确认，受管 Cookie 文件的原子替换或删除仍早于 `set_configured()` 中的 SQLite 打开与事务提交。若数据库打开、读取或 SQL 提交失败，事务回滚仅覆盖数据库，磁盘上的 Cookie 文件可能已被替换或删除。此项为审查清单已有风险 **M03**，**不属于 H03 首次配置迁移已解决的范围**，后续批次另行处理。
-- **本机运行环境限制：** 当前主机（macOS 27.0 / Darwin 27.0.0 arm64）缺少 `cargo` / `rustc` / `rustup`、Xcode Command Line Tools（C 编译链接器）、Cargo 离线缓存及本地容器运行时，H01（含 `99f3467` 权限探测测试加固）与 H03 的 Rust 变更及全部新增测试均为 **`NOT_RUN`**；H01 的 Unix 受限/特权双路径与 Windows junction 用例（`#[cfg(windows)]`）亦未在对应目标环境运行，详情与可复制复测命令见下节。
-- **离线验证边界：** 本轮核对仅执行离线 Python 单元测试与 `git archive` 隔离对照，未使用真实凭据、真实用户配置、真实浏览器会话、真实 Tauri 宿主界面或外部网络服务。
+- **平台与未运行边界（`NOT_RUN` 不计通过）：** 早期诊断（`a7fbbc3`）时本机（`macOS 27.0` / `Darwin 27.0.0 arm64`）缺少 Rust 与 Xcode 命令行工具链，H01/H03 曾记 `NOT_RUN`。补装锁定工具链（`rustup 1.29.4`、`rustc 1.99.1`、`cargo 1.99.1`、Apple Clang `21.0.0`）后，macOS 本机适用的 H01/H03 Rust 单元及集成测试已全部通过（158/158）；但以下范围仍为 **`NOT_RUN`**：Windows 平台与 `#[cfg(windows)]` junction 用例（`linked_agents_junction_never_modifies_external_files`）、Linux 平台、Unix 特权进程（`root` / `CAP_DAC_READ_SEARCH`）权限绕过分支，以及完整 Tauri 桌面宿主端到端，详情见下节。
+- **离线验证边界：** 本轮 Rust 编译仅允许 Cargo 正常获取 `Cargo.lock` 锁定依赖（缓存就绪后亦验证 `--offline` 全通过）；所有 Rust 与 Python 测试及 `git archive` 基线对照本身均在临时目录离线运行，未使用真实凭据、真实用户配置、真实浏览器会话、真实 Tauri 宿主界面或外部网络服务。
 
 ### 复验前提与基线对照诊断
 
-#### 1. Rust 离线复验前提（H01 / H03：`NOT_RUN`）
+#### 1. Rust 工具链复测记录（H01 / H03：macOS 通过，Windows/Linux `NOT_RUN`）
 
-- **实测平台：** `macOS 27.0 (Build 26A425)` / `Darwin 27.0.0 arm64`（仓库 `rust-toolchain.toml` 锁定通道 `1.99.1`）。
-- **工具链与环境核对：**
-  - **Rust / Cargo：** `rustc`、`cargo`、`rustup` 均未安装（`PATH` 及 `~/.cargo`、`~/.rustup`、`/opt/homebrew/bin`、`/usr/local/bin` 均缺失）。
-  - **C 编译 / 链接工具：** `/usr/bin/cc`、`/usr/bin/clang`、`/usr/bin/gcc`、`/usr/bin/ld` 仅为 macOS stub，`cc --version` 与 `xcode-select -p` 报未安装开发者工具，`/Library/Developer/CommandLineTools` 与 `/Applications/Xcode.app` 均不存在（`desktop/src-tauri/Cargo.toml` 启用了 `rusqlite` `bundled` 特性，编译链接需要可用 C 工具链）。
-  - **离线缓存：** `CARGO_HOME` 未设置，`~/.cargo` 与 `/usr/local/cargo` 均不存在；仓库仅有 `desktop/src-tauri/Cargo.lock`，不含 `.cargo/config.toml` 或 `vendor/`。
-  - **本地容器：** `docker`、`podman`、`nerdctl`、`colima`、`limactl`、`orb` 均未安装，`/Applications` 中亦无 Docker、OrbStack、Podman Desktop 或 Rancher Desktop。
-- **执行结论：** H01 与 H03 的全部 Rust 单元及集成测试本机无法编译执行，统一记为 **`NOT_RUN`**。
-- **可复制的离线复测命令**（需在已安装 Rust 工具链与 C 链接器，且预先以 `cargo fetch --locked --manifest-path desktop/src-tauri/Cargo.toml` 或本地 vendor 缓存备齐依赖的环境执行）：
+- **历史环境记录（保留基线）：** 在 `a7fbbc3` 诊断阶段，本机（`macOS 27.0 (Build 26A425)` / `Darwin 27.0.0 arm64`）尚未安装 `rustc`/`cargo`/`rustup`、Xcode Command Line Tools、Cargo 缓存与本地容器，H01 与 H03 全部 Rust 测试当时记为 `NOT_RUN`。
+- **当前实测平台与工具版本（基于集成提交 `98013ae`）：**
+  - **平台与用户权限：** `macOS 27.0 (Build 26A425)` / `Darwin 27.0.0 arm64`，普通非特权用户 `uid=501`（实测临时目录 `chmod 0311` 触发 `read_dir` `PermissionDenied`，临时文件 `chmod 0000` 触发 `read` `PermissionDenied`）。
+  - **Rust / Cargo：** 仓库 `rust-toolchain.toml` 锁定通道 `1.99.1`。工具位于 `~/.cargo/bin`（GUI 默认 `PATH` 未刷新包含该目录，登录 shell `zsh -lc` 包含）：`rustup 1.29.4 (373310ae7 2026-12-15)`、`rustc 1.99.1 (58cf8f9c3 2026-10-13)`、`cargo 1.99.1 (5f94df478 2026-08-27)`，激活工具链 `1.99.1-aarch64-apple-darwin`（未修改全局默认工具链、配置文件或任何锁文件）。
+  - **C 编译 / 链接工具：** `xcode-select -p` 返回 `/Library/Developer/CommandLineTools`，`cc`/`clang` 为 `Apple clang version 21.0.0 (clang-2100.5.3.3)`（`Target: arm64-apple-darwin27.0.0`），正常编译 `rusqlite` `bundled`（`libsqlite3-sys v0.30.1`）。
+  - **Python 互操作依赖说明：** macOS 默认 `PATH` 仅含 `/usr/bin/python3`（`3.9.6`）而无 `python` 可执行文件；`desktop/src-tauri/tests/settings.rs:560,584,697` 中 2 项 `1bdadd8` 既有互操作用例直接调用 `Command::new("python")`（CI 经 `.venv/bin` 提供 Python 3.12）。首次仅将 `~/.cargo/bin` 加入 `PATH` 运行时，`--lib`（63/63）、`--test cookies`（12/12）、`--test skill_manage`（24/24）均通过，`--test settings` 57/59 通过（H03 新增 `first_save_inherits_utf8_bom_user_json` 通过，上述 2 项既有互操作用例报 `No such file or directory`）；在 `PATH` 中同步加入含 `python`（`Python 3.12.14`）的目录后，全部 4 个目标 100% 通过。
+- **当前实测统计（共 158 passed / 0 failed / 0 ignored；含一次联网拉取锁定依赖运行与一次 `--offline` 复跑，结果一致）：**
+  - `--lib`：**63 passed; 0 failed; 0 ignored**（含 H01 单测 `skill_manage::tests::unknown_entries_discovers_unmanaged_items_across_all_managed_parent_dirs`）
+  - `--test skill_manage`：**24 passed; 0 failed; 0 ignored**（含 H01 全部 7 项 macOS/Unix 集成用例；两项权限探测用例实测走非特权 `PermissionDenied` 受限阻断/中止路径）
+  - `--test cookies`：**12 passed; 0 failed; 0 ignored**（含 H03 全部 4 项新增集成用例）
+  - `--test settings`：**59 passed; 0 failed; 0 ignored**（含 H03 新增 `first_save_inherits_utf8_bom_user_json` 及 2 项既有 Rust/Python 互操作用例 `builtin_route_descriptions_match_python_defaults`、`python_cli_reads_desktop_written_settings_and_rejects_future_versions`）
+  - 本轮 H01/H03 未出现编译错误或回归失败，未改动任何 Rust 源码、测试源码或锁文件。
+- **可复用复测命令（macOS / Unix）：**
 
 ```bash
-# H01：受管父目录清点单元测试 + Skill 管理集成测试（Unix/通用，不含 Windows junction）
-cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml \
-  --no-default-features --features test-fixtures \
-  --lib skill_manage::tests::unknown_entries_discovers_unmanaged_items_across_all_managed_parent_dirs
-cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml \
-  --no-default-features --features test-fixtures \
-  --test skill_manage
+# 确保 ~/.cargo/bin 与提供 Python 3.12 `python` 的目录（如项目 .venv/bin）在 PATH 中：
+export PATH="$HOME/.cargo/bin:<python-3.12-bin-dir>:$PATH"
 
-# H03：首次导入 Cookie 继承用户 JSON + UTF-8 BOM 设置保存集成测试
-cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml \
-  --no-default-features --features test-fixtures \
-  --test cookies
-cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml \
-  --no-default-features --features test-fixtures \
-  --test settings first_save_inherits_utf8_bom_user_json
+# 完整编译并执行 H01 / H03 适用单元与集成测试（首次可拉取 Cargo.lock 锁定依赖；缓存就绪后可加 --offline）：
+cargo test --manifest-path desktop/src-tauri/Cargo.toml \
+  --locked --no-default-features --features test-fixtures \
+  --lib --test skill_manage --test cookies --test settings
 ```
 
-- **Windows junction 专项（单列，`NOT_RUN`）：** `desktop/src-tauri/tests/skill_manage.rs:1049–1085` 中的 `linked_agents_junction_never_modifies_external_files` 仅在 `#[cfg(windows)]` 下编译并调用 `cmd.exe /C mklink /J`，非 Windows 宿主无法覆盖，须在 Windows 环境单独复测：
+- **未执行平台与边界（`NOT_RUN`，均不计通过）：**
+  - **Windows 平台与 junction 专项（`NOT_RUN`）：** `desktop/src-tauri/tests/skill_manage.rs:1049–1085` 中的 `linked_agents_junction_never_modifies_external_files` 仅在 `#[cfg(windows)]` 下编译并调用 `cmd.exe /C mklink /J`，macOS 宿主未编译执行，须在 Windows 环境单独复测：
 
 ```powershell
 cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml `
   --no-default-features --features test-fixtures `
   --test skill_manage linked_agents_junction_never_modifies_external_files
 ```
+
+  - **Linux 平台（`NOT_RUN`）：** 本机为 macOS arm64，尚未在 Linux 环境执行 Rust 单元与集成测试。
+  - **Unix 特权权限绕过路径（`NOT_RUN`）：** `unreadable_agents_dir_blocks_update_and_preserves_old_dir` 与 `unreadable_user_file_in_agents_aborts_update_and_preserves_old_dir` 在本机非特权用户下执行了受限路径，特权用户（`root` / `CAP_DAC_READ_SEARCH`）或忽略 POSIX 权限位文件系统的绕过分支未实测。
+  - **真实 Tauri 宿主与默认特性构建（`NOT_RUN`）：** 以上测试使用 `--no-default-features --features test-fixtures`，未构建桌面 GUI 窗口或在真实 Tauri 宿主端到端验证。
 
 #### 2. Python 基线对照（`1bdadd8` vs `98004d3`：`tests/test_mcp_architecture.py`）
 
