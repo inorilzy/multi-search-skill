@@ -13,7 +13,19 @@ impl Sandbox {
     fn env(&self) -> RuntimeEnvironment {
         RuntimeEnvironment { app_path: vec![], user_path: vec![], cwd: self.0.clone(), variables: BTreeMap::from([("HOME".into(), self.0.to_string_lossy().into_owned())]) }
     }
+    fn env_with(&self, extra: &[(&str, String)]) -> RuntimeEnvironment {
+        let mut env = self.env();
+        for (k, v) in extra {
+            env.variables.insert((*k).into(), v.clone());
+        }
+        env
+    }
     fn db(&self) -> PathBuf { self.0.join(".multi-search").join("config.sqlite") }
+    fn user_json(&self) -> PathBuf { self.0.join(".multi-search").join("multi-search-config.json") }
+    fn seed_user_json(&self, body: &[u8]) {
+        std::fs::create_dir_all(self.user_json().parent().unwrap()).unwrap();
+        std::fs::write(self.user_json(), body).unwrap();
+    }
     fn managed(&self) -> PathBuf { self.0.join(".multi-search").join("twitter-cookies.json") }
     fn source(&self) -> PathBuf { self.0.join("cookies.json") }
     fn seed(&self) -> Vec<u8> {
@@ -25,6 +37,10 @@ impl Sandbox {
         let c = rusqlite::Connection::open(self.db()).unwrap();
         let raw: String = c.query_row("SELECT data FROM settings WHERE id=1", [], |r| r.get(0)).unwrap();
         serde_json::from_str(&raw).unwrap()
+    }
+    fn settings_count(&self) -> i64 {
+        let c = rusqlite::Connection::open(self.db()).unwrap();
+        c.query_row("SELECT count(*) FROM settings", [], |r| r.get(0)).unwrap()
     }
     fn set_settings(&self, body: &str) {
         // Create the schema and the record through the desktop, then replace the record.
@@ -223,4 +239,239 @@ fn import_rejects_malformed_list_items_and_invalid_critical_cookies_without_echo
         assert!(!s.managed().exists());
         assert_eq!(std::fs::read_to_string(s.source()).unwrap(), raw);
     }
+}
+
+#[test]
+fn first_import_inherits_user_json_settings_and_preserves_original_file() {
+    let s = Sandbox::new();
+    let cookie_before = s.seed();
+    let user_config = serde_json::json!({
+        "type": "research_1",
+        "timeout": 25,
+        "routes": {
+            "research_1": {
+                "label": "研究",
+                "description": "查资料",
+                "sources": ["brave", "exa"],
+                "timeout": 18
+            },
+            "default": {
+                "label": "默认",
+                "sources": ["brave"]
+            }
+        },
+        "disabled_sources": ["tavily", "future_source"],
+        "scrape_backends": ["firecrawl_key", "exa"],
+        "scrape_backend_timeout": 15,
+        "max_results_per_site": 6,
+        "ranking": {
+            "mode": "rrf",
+            "base_url": "http://127.0.0.1:3425/v1",
+            "model": "group/jev",
+            "candidate_limit": 40,
+            "batch_size": 10,
+            "rerank_timeout": 8,
+            "model_weight": 0.6
+        },
+        "count": 7,
+        "counts": {"brave": 3},
+        "future_field": {"nested": [1, 2]}
+    });
+    let mut json_bytes = b"\xef\xbb\xbf".to_vec();
+    json_bytes.extend_from_slice(serde_json::to_string_pretty(&user_config).unwrap().as_bytes());
+    s.seed_user_json(&json_bytes);
+
+    let status = cookie::import(&s.env(), &s.source(), true).unwrap();
+    let managed = s.managed().to_string_lossy().into_owned();
+    assert!(status.present);
+    assert_eq!(status.configured_path.as_deref(), Some(managed.as_str()));
+    assert_eq!(std::fs::read(s.user_json()).unwrap(), json_bytes, "user JSON file must stay untouched");
+    assert_eq!(std::fs::read(s.source()).unwrap(), cookie_before, "cookie source file must stay untouched");
+
+    let settings = s.settings();
+    assert_eq!(settings["twitter_cookies_path"], managed.as_str());
+    assert_eq!(settings["type"], "research_1");
+    assert_eq!(settings["timeout"], 25);
+    assert_eq!(settings["routes"], user_config["routes"]);
+    assert_eq!(settings["disabled_sources"], serde_json::json!(["tavily", "future_source"]));
+    assert_eq!(settings["scrape_backends"], serde_json::json!(["firecrawl_key", "exa"]));
+    assert_eq!(settings["scrape_backend_timeout"], 15);
+    assert_eq!(settings["max_results_per_site"], 6);
+    assert_eq!(settings["ranking"], user_config["ranking"]);
+    assert_eq!(settings["count"], 7);
+    assert_eq!(settings["counts"]["brave"], 3);
+    assert_eq!(settings["future_field"]["nested"], serde_json::json!([1, 2]));
+
+    let view = multi_search_desktop::settings_fixture::view(&s.env());
+    assert_eq!(view.status, "ok");
+    assert_eq!(view.read_source, "sqlite");
+    assert_eq!(view.route, "research_1");
+    assert_eq!(view.routes["research_1"].sources, vec!["brave", "exa"]);
+    assert_eq!(view.routes["research_1"].timeout, Some(18));
+    assert_eq!(view.disabled_sources, vec!["tavily"]);
+    assert_eq!(view.unknown_disabled_sources, vec!["future_source"]);
+    assert_eq!(view.scrape_backends, vec!["firecrawl_key", "exa"]);
+    assert_eq!(view.scrape_backend_timeout, 15);
+    assert_eq!(view.max_results_per_site, 6);
+    assert_eq!(view.ranking.candidate_limit, 40);
+    assert_eq!(view.twitter_cookies_path.as_deref(), Some(managed.as_str()));
+
+    // Even when user JSON already points at the managed path, first import must create the SQLite row.
+    let same_path_sandbox = Sandbox::new();
+    same_path_sandbox.seed();
+    let same_managed = same_path_sandbox.managed().to_string_lossy().into_owned();
+    let seeded = serde_json::json!({
+        "type": "dev",
+        "twitter_cookies_path": same_managed.as_str(),
+        "future_field": 9
+    });
+    same_path_sandbox.seed_user_json(seeded.to_string().as_bytes());
+    let imported = cookie::import(&same_path_sandbox.env(), &same_path_sandbox.source(), true).unwrap();
+    assert_eq!(imported.configured_path.as_deref(), Some(same_managed.as_str()));
+    assert_eq!(same_path_sandbox.settings_count(), 1);
+    assert_eq!(
+        cookie::status(&same_path_sandbox.env()).unwrap().configured_path.as_deref(),
+        Some(same_managed.as_str())
+    );
+    let stored = same_path_sandbox.settings();
+    assert_eq!(stored["type"], "dev");
+    assert_eq!(stored["future_field"], 9);
+    assert_eq!(stored["twitter_cookies_path"], same_managed.as_str());
+}
+
+#[test]
+fn existing_sqlite_record_keeps_precedence_over_user_json() {
+    let s = Sandbox::new();
+    s.seed();
+    s.set_settings(r#"{"type":"dev","timeout":33,"disabled_sources":["exa"],"future":42}"#);
+    s.seed_user_json(
+        br#"{"type":"social","timeout":9,"disabled_sources":["brave"],"scrape_backends":["tavily"],"json_only":true}"#,
+    );
+
+    let status = cookie::import(&s.env(), &s.source(), true).unwrap();
+    let managed = s.managed().to_string_lossy().into_owned();
+    assert_eq!(status.configured_path.as_deref(), Some(managed.as_str()));
+    let settings = s.settings();
+    assert_eq!(settings["type"], "dev");
+    assert_eq!(settings["timeout"], 33);
+    assert_eq!(settings["disabled_sources"], serde_json::json!(["exa"]));
+    assert_eq!(settings["future"], 42);
+    assert_eq!(settings["twitter_cookies_path"], managed.as_str());
+    assert!(settings.get("json_only").is_none());
+    assert!(settings.get("scrape_backends").is_none());
+
+    // An existing empty SQLite row also blocks legacy user JSON import.
+    let empty_row = Sandbox::new();
+    empty_row.seed();
+    empty_row.set_settings("{}");
+    empty_row.seed_user_json(br#"{"type":"social","count":99}"#);
+    let empty_managed = empty_row.managed().to_string_lossy().into_owned();
+    cookie::import(&empty_row.env(), &empty_row.source(), true).unwrap();
+    let stored = empty_row.settings();
+    assert!(stored.get("type").is_none());
+    assert!(stored.get("count").is_none());
+    assert_eq!(stored["twitter_cookies_path"], empty_managed.as_str());
+}
+
+#[test]
+fn first_import_without_user_json_or_with_corrupt_user_json_succeeds_without_touching_it() {
+    let no_config = Sandbox::new();
+    no_config.seed();
+    let managed = no_config.managed().to_string_lossy().into_owned();
+    let status = cookie::import(&no_config.env(), &no_config.source(), true).unwrap();
+    assert_eq!(status.configured_path.as_deref(), Some(managed.as_str()));
+    assert_eq!(no_config.settings(), serde_json::json!({"twitter_cookies_path": managed}));
+    let view = multi_search_desktop::settings_fixture::view(&no_config.env());
+    assert_eq!(view.status, "ok");
+    assert_eq!(view.route, "default");
+    assert_eq!(view.twitter_cookies_path.as_deref(), Some(managed.as_str()));
+
+    for body in [b"{ not json".as_slice(), b"[]".as_slice(), b"null".as_slice(), b"7".as_slice()] {
+        let s = Sandbox::new();
+        s.seed();
+        s.seed_user_json(body);
+        let managed = s.managed().to_string_lossy().into_owned();
+        let status = cookie::import(&s.env(), &s.source(), true).unwrap();
+        assert_eq!(status.configured_path.as_deref(), Some(managed.as_str()));
+        assert_eq!(s.settings(), serde_json::json!({"twitter_cookies_path": managed}));
+        assert_eq!(std::fs::read(s.user_json()).unwrap(), body, "corrupt user JSON must stay untouched");
+    }
+}
+
+#[test]
+fn first_import_respects_external_config_and_transaction_safety_on_corrupt_sqlite() {
+    // MULTI_SEARCH_CONFIG is CLI-only and must never be imported into SQLite or modified.
+    let external = Sandbox::new();
+    external.seed();
+    let explicit = external.0.join("explicit.json");
+    let explicit_body = br#"{"type":"social","counts":{"brave":1},"external_only":true}"#.as_slice();
+    std::fs::write(&explicit, explicit_body).unwrap();
+    let env = external.env_with(&[("MULTI_SEARCH_CONFIG", explicit.to_string_lossy().into_owned())]);
+    let managed = external.managed().to_string_lossy().into_owned();
+    cookie::import(&env, &external.source(), true).unwrap();
+    assert_eq!(std::fs::read(&explicit).unwrap(), explicit_body);
+    let stored = external.settings();
+    assert_eq!(stored["twitter_cookies_path"], managed.as_str());
+    assert!(stored.get("external_only").is_none());
+    assert!(stored.get("counts").is_none());
+    assert_eq!(multi_search_desktop::settings_fixture::view(&env).read_source, "cli_env");
+
+    // Corrupted JSON in an existing SQLite settings row blocks save without overwriting the DB.
+    let bad_row = Sandbox::new();
+    bad_row.seed();
+    bad_row.set_settings("{ not json");
+    let before_bytes = std::fs::read(bad_row.db()).unwrap();
+    let err = cookie::import(&bad_row.env(), &bad_row.source(), true).unwrap_err();
+    assert!(err.contains("未保存"), "{err}");
+    assert_eq!(std::fs::read(bad_row.db()).unwrap(), before_bytes);
+
+    // A write failure inside the IMMEDIATE transaction rolls back cleanly.
+    let rollback = Sandbox::new();
+    rollback.seed();
+    rollback.set_settings(r#"{"type":"dev","timeout":20}"#);
+    let before_settings = rollback.settings();
+    let conn = rusqlite::Connection::open(rollback.db()).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER deny_cookie_settings BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT,'denied'); END;",
+    )
+    .unwrap();
+    drop(conn);
+    assert!(cookie::import(&rollback.env(), &rollback.source(), true).is_err());
+    assert_eq!(rollback.settings(), before_settings);
+
+    // A corrupt SQLite database file fails closed without overwriting.
+    let corrupt_db = Sandbox::new();
+    corrupt_db.seed();
+    std::fs::create_dir_all(corrupt_db.db().parent().unwrap()).unwrap();
+    let corrupt_bytes = b"not a sqlite database".as_slice();
+    std::fs::write(corrupt_db.db(), corrupt_bytes).unwrap();
+    assert!(cookie::import(&corrupt_db.env(), &corrupt_db.source(), true).is_err());
+    assert_eq!(std::fs::read(corrupt_db.db()).unwrap(), corrupt_bytes);
+
+    // Delete before any SQLite settings row must not shadow user JSON when nothing changed.
+    let del_noop = Sandbox::new();
+    let user_body = br#"{"type":"dev","disabled_sources":["brave"]}"#.as_slice();
+    del_noop.seed_user_json(user_body);
+    let gone = cookie::delete(&del_noop.env(), true).unwrap();
+    assert_eq!(gone.configured_path, None);
+    assert_eq!(del_noop.settings_count(), 0);
+    assert_eq!(std::fs::read(del_noop.user_json()).unwrap(), user_body);
+
+    // Delete clears a managed path inherited from user JSON while preserving all other user fields.
+    let del_clear = Sandbox::new();
+    let del_managed = del_clear.managed().to_string_lossy().into_owned();
+    let del_body = serde_json::json!({
+        "type": "dev",
+        "disabled_sources": ["brave"],
+        "twitter_cookies_path": del_managed.as_str(),
+        "future_field": 7
+    });
+    del_clear.seed_user_json(del_body.to_string().as_bytes());
+    let cleared = cookie::delete(&del_clear.env(), true).unwrap();
+    assert_eq!(cleared.configured_path, None);
+    let after = del_clear.settings();
+    assert!(after.get("twitter_cookies_path").is_none());
+    assert_eq!(after["type"], "dev");
+    assert_eq!(after["disabled_sources"], serde_json::json!(["brave"]));
+    assert_eq!(after["future_field"], 7);
 }

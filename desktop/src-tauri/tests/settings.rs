@@ -1416,3 +1416,20 @@ fn max_results_per_site_saves_reads_back_and_is_bounded() {
         assert_eq!(view.max_results_per_site, 3);
     }
 }
+
+#[test]
+fn first_save_inherits_utf8_bom_user_json() {
+    let s = Sandbox::new("bom-user-json");
+    let user_json = s.0.join(".multi-search/multi-search-config.json");
+    std::fs::create_dir_all(user_json.parent().unwrap()).unwrap();
+    let raw = b"\xef\xbb\xbf{\"scrape_backends\":[\"firecrawl_key\",\"exa\"],\"future_field\":{\"nested\":[1,2]}}".as_slice();
+    std::fs::write(&user_json, raw).unwrap();
+
+    let view = fixture::save(&s.env(&[]), &input("dev", 45, &["brave"])).unwrap();
+    assert_eq!(view.route, "dev");
+    assert_eq!(view.scrape_backends, vec!["firecrawl_key", "exa"]);
+    let object = s.object();
+    assert_eq!(object["scrape_backends"], serde_json::json!(["firecrawl_key", "exa"]));
+    assert_eq!(object["future_field"]["nested"], serde_json::json!([1, 2]));
+    assert_eq!(std::fs::read(&user_json).unwrap(), raw);
+}

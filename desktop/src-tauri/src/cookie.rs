@@ -122,15 +122,26 @@ fn same_path(a: &str, b: &Path) -> bool {
 }
 
 /// Change only `twitter_cookies_path` in the settings record, inside one IMMEDIATE transaction.
-fn set_configured(environment: &RuntimeEnvironment, change: impl FnOnce(&mut Map<String, Value>)) -> Result<Option<String>, String> {
+/// On first write (no settings row yet), seeds from the user JSON config via
+/// `settings::read_write_base` so existing user settings are preserved.
+fn set_configured(
+    environment: &RuntimeEnvironment,
+    write_if_missing: bool,
+    change: impl FnOnce(&mut Map<String, Value>),
+) -> Result<Option<String>, String> {
     let db = crate::config_db::path(&environment.variables).ok_or("无法定位配置数据库")?;
     let mut connection = crate::config_db::open(&db)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| "配置数据库事务失败")?;
-    let mut object = settings(&tx)?;
+    let record_exists = crate::config_db::settings_record_exists(&tx)?;
+    let mut object = crate::settings::read_write_base(&tx, environment)?;
     let before = object.clone();
     change(&mut object);
-    if object != before {
-        tx.execute("INSERT INTO settings(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data", [Value::Object(object.clone()).to_string()])
+    if (!record_exists && write_if_missing) || object != before {
+        let body = serde_json::to_string(&object).map_err(|_| "保存 Cookie 设置失败")?;
+        tx.execute(
+            "INSERT INTO settings(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            [body],
+        )
             .map_err(|_| "保存 Cookie 设置失败")?;
     }
     tx.commit().map_err(|_| "保存 Cookie 设置失败")?;
@@ -179,7 +190,7 @@ pub fn import(environment: &RuntimeEnvironment, path: &Path, confirmed: bool) ->
     body.push(b'\n');
     crate::secure_temp::replace_private_file(&target, &body).map_err(|_| "Cookie 导入失败，原文件未改动")?;
     let text = target.to_string_lossy().into_owned();
-    let configured_path = set_configured(environment, |object| {
+    let configured_path = set_configured(environment, true, |object| {
         object.insert(SETTINGS_KEY.into(), Value::String(text.clone()));
     })?;
     Ok(view(environment, configured_path))
@@ -194,7 +205,7 @@ pub fn delete(environment: &RuntimeEnvironment, confirmed: bool) -> Result<Cooki
         Err(_) => return Err("Cookie 删除失败".into()),
     }
     // Clear the setting only when it points at the managed copy; another explicit file stays.
-    let configured_path = set_configured(environment, |object| {
+    let configured_path = set_configured(environment, false, |object| {
         if configured(object).is_some_and(|p| same_path(&p, &target)) {
             object.remove(SETTINGS_KEY);
         }

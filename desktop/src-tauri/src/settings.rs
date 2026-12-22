@@ -830,7 +830,8 @@ fn read_object(connection: &rusqlite::Connection) -> Result<Map<String, Value>, 
 fn read_legacy_object(environment: &RuntimeEnvironment) -> Option<Map<String, Value>> {
     let path = user_config_path(environment)?;
     let text = std::fs::read_to_string(path).ok()?;
-    match serde_json::from_str::<Value>(&text) {
+    let text = text.trim_start_matches('\u{feff}');
+    match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(map)) => Some(map),
         _ => None,
     }
@@ -838,7 +839,7 @@ fn read_legacy_object(environment: &RuntimeEnvironment) -> Option<Map<String, Va
 
 /// 写事务内读取底稿：设置记录尚不存在时先导入用户 JSON 配置，再合并本次编辑；
 /// 记录一旦存在，JSON 就永不再参与。
-fn read_write_base(
+pub(crate) fn read_write_base(
     connection: &rusqlite::Connection,
     environment: &RuntimeEnvironment,
 ) -> Result<Map<String, Value>, String> {
