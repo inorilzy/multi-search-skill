@@ -6,6 +6,7 @@ use crate::windows_util::is_link;
 use crate::skill::SkillManager;
 use serde::Serialize;
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -101,46 +102,76 @@ pub struct RemoveOutcome {
     pub reason: String,
 }
 
-/// Entries directly inside the target that we did not place there.
+/// Entries inside the target (including inside any managed parent directory) that we did not place there.
 fn unknown_entries(directory: &Path) -> Result<Vec<String>, String> {
-    let managed: Vec<String> = FILES.iter().map(|(name, _)| top_level(name)).collect();
-    let list = |path: &Path| -> Result<Vec<fs::DirEntry>, String> {
-        fs::read_dir(path)
-            .and_then(|entries| entries.collect())
-            .map_err(|e| format!("无法清点目录内容：{e}"))
-    };
+    unknown_entries_for(directory, FILES.iter().map(|(name, _)| *name))
+}
+
+fn unknown_entries_for<'a>(
+    directory: &Path,
+    managed_file_list: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<String>, String> {
+    let managed_files_vec: Vec<&'a str> = managed_file_list.into_iter().collect();
+    let managed_dirs: BTreeSet<String> =
+        skill_common::managed_parent_dirs_from(managed_files_vec.iter().copied())
+            .into_iter()
+            .collect();
+    let managed_files: BTreeSet<&'a str> = managed_files_vec
+        .into_iter()
+        .chain(std::iter::once(MARKER))
+        .collect();
     let mut found = Vec::new();
-    for entry in list(directory)? {
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| "文件名无法安全表示")?;
-        if name != MARKER && !managed.contains(&name) {
-            found.push(name);
-        }
-    }
-    // A missing managed folder can be repaired; any other inventory failure blocks mutation.
-    let references = directory.join("references");
-    if references.exists() {
-        for entry in list(&references)? {
-            let name = format!(
-                "references/{}",
-                entry
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| "文件名无法安全表示")?
-            );
-            if !FILES.iter().any(|(managed_name, _)| *managed_name == name) {
-                found.push(name);
-            }
-        }
-    }
+    collect_unknown_entries(directory, "", &managed_dirs, &managed_files, &mut found)?;
     found.sort();
     Ok(found)
 }
 
-fn top_level(relative: &str) -> String {
-    relative.split('/').next().unwrap_or(relative).to_string()
+fn collect_unknown_entries(
+    directory: &Path,
+    relative_dir: &str,
+    managed_dirs: &BTreeSet<String>,
+    managed_files: &BTreeSet<&str>,
+    found: &mut Vec<String>,
+) -> Result<(), String> {
+    let current = if relative_dir.is_empty() {
+        directory.to_path_buf()
+    } else {
+        directory.join(relative_dir)
+    };
+    // A missing managed subfolder can be repaired; any other inventory or link check failure blocks mutation.
+    let metadata = match fs::symlink_metadata(&current) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !relative_dir.is_empty() => {
+            return Ok(());
+        }
+        Err(error) => return Err(format!("无法清点目录内容：{error}")),
+    };
+    if is_link(&metadata) || !metadata.is_dir() {
+        return Err("受管路径含符号链接或非普通文件，未做修改。".into());
+    }
+    let entries: Vec<fs::DirEntry> = fs::read_dir(&current)
+        .and_then(|entries| entries.collect())
+        .map_err(|e| format!("无法清点目录内容：{e}"))?;
+    for entry in entries {
+        let file_name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "文件名无法安全表示")?;
+        let relative = if relative_dir.is_empty() {
+            file_name
+        } else {
+            format!("{relative_dir}/{file_name}")
+        };
+        if managed_files.contains(relative.as_str()) {
+            continue;
+        }
+        if managed_dirs.contains(&relative) {
+            collect_unknown_entries(directory, &relative, managed_dirs, managed_files, found)?;
+            continue;
+        }
+        found.push(relative);
+    }
+    Ok(())
 }
 
 /// Classifies the folder. A file is `modified` when its bytes differ from the hash recorded at install time.
@@ -288,6 +319,9 @@ fn copy_user_entry(source: &Path, destination: &Path) -> Result<(), String> {
             copy_user_entry(&entry.path(), &destination.join(entry.file_name()))?;
         }
     } else if metadata.is_file() {
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("无法保留用户目录：{e}"))?;
+        }
         fs::copy(source, destination).map_err(|e| format!("无法保留用户文件：{e}"))?;
     } else {
         return Err("不支持的目录项，原内容未改动。".into());
@@ -316,14 +350,18 @@ impl SkillManager<'_> {
                 }
             }
         };
-        let (state, _, modified, unknown, _) = classify(&target);
+        let (state, _, modified, unknown, classify_reason) = classify(&target);
         let plan = plan_update(&state, &modified, &unknown);
         if !plan.can_update {
             return UpdateOutcome {
                 status: "blocked".into(),
                 verified: false,
                 backup: None,
-                reason: plan.reason,
+                reason: if state == InstallState::Unknown && !classify_reason.is_empty() {
+                    classify_reason
+                } else {
+                    plan.reason
+                },
             };
         }
         if plan.backup_required && !confirm_overwrite {
@@ -548,16 +586,13 @@ impl SkillManager<'_> {
         // those folders once they are empty, deepest first, so the skill folder
         // itself can go; otherwise a leftover empty folder is later classified as
         // Unknown and a completed removal looks half-done.
-        let mut managed_parents: Vec<String> = plan
-            .will_delete
-            .iter()
-            .filter_map(|name| match name.rsplit_once('/') {
-                Some((parent, _)) => Some(parent.to_string()),
-                None => None,
-            })
-            .collect();
-        managed_parents.sort_by_key(|name| std::cmp::Reverse(name.matches('/').count()));
-        managed_parents.dedup();
+        let mut managed_parents = skill_common::managed_parent_dirs();
+        managed_parents.sort_by(|a, b| {
+            b.matches('/')
+                .count()
+                .cmp(&a.matches('/').count())
+                .then_with(|| a.cmp(b))
+        });
         for name in &managed_parents {
             // remove_dir refuses a non-empty folder, which is exactly the guard
             // we want: user content in there is never deleted.
@@ -703,5 +738,87 @@ pub(crate) fn plan_remove(state: &InstallState, unknown: &[String]) -> RemovePla
                 can_remove: true,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "multi-search-skill-manage-unit-{}-{}",
+                std::process::id(),
+                NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn unknown_entries_discovers_unmanaged_items_across_all_managed_parent_dirs() {
+        let dir = TempDir::new();
+        let root = &dir.0;
+        let manifest = [
+            "SKILL.md",
+            "agents/interface.yaml",
+            "agents/sub/managed.yaml",
+            "references/cli.md",
+        ];
+        for file in manifest.iter().copied().chain(std::iter::once(MARKER)) {
+            let path = root.join(file);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, "managed").unwrap();
+        }
+        fs::write(root.join("top.txt"), "top").unwrap();
+        fs::write(root.join("agents/custom.yaml"), "custom").unwrap();
+        fs::create_dir_all(root.join("agents/user-dir/deep")).unwrap();
+        fs::write(root.join("agents/user-dir/deep/note.txt"), "deep").unwrap();
+        fs::write(root.join("agents/sub/extra.yaml"), "extra").unwrap();
+        fs::create_dir_all(root.join("agents/sub/nested")).unwrap();
+        fs::write(root.join("agents/sub/nested/file.txt"), "nested").unwrap();
+        fs::write(root.join("references/custom.md"), "ref").unwrap();
+
+        let unknown = unknown_entries_for(root, manifest).unwrap();
+        assert_eq!(
+            unknown,
+            vec![
+                "agents/custom.yaml",
+                "agents/sub/extra.yaml",
+                "agents/sub/nested",
+                "agents/user-dir",
+                "references/custom.md",
+                "top.txt",
+            ]
+        );
+
+        // A missing managed subfolder is tolerated so repair updates can proceed.
+        fs::remove_dir_all(root.join("references")).unwrap();
+        let without_refs = unknown_entries_for(root, manifest).unwrap();
+        assert_eq!(
+            without_refs,
+            vec![
+                "agents/custom.yaml",
+                "agents/sub/extra.yaml",
+                "agents/sub/nested",
+                "agents/user-dir",
+                "top.txt",
+            ]
+        );
     }
 }

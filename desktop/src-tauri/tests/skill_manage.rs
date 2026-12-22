@@ -546,3 +546,469 @@ fn removal_reports_absent_state_without_deleting_anything() {
     let outcome = manager(&profile).skill_remove("claude-code", "global", None, true);
     assert_eq!(outcome.status, "blocked");
 }
+
+fn mark_outdated(target: &std::path::Path) {
+    let marker = target.join(".multi-search-install.json");
+    let text = read(&marker).replace(
+        &format!("\"skill_version\":\"{}\"", skill_version()),
+        "\"skill_version\":\"0\"",
+    );
+    fs::write(&marker, text).unwrap();
+}
+
+fn assert_no_update_leftovers(home: &std::path::Path) {
+    let entries: Vec<String> = fs::read_dir(home.join(".claude"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !entries.iter().any(|name| {
+            name.starts_with(".multi-search-update-") || name.starts_with(".multi-search-old-")
+        }),
+        "unexpected update leftovers in .claude: {entries:?}"
+    );
+}
+
+#[cfg(unix)]
+struct RestoreMode {
+    path: PathBuf,
+    mode: u32,
+}
+
+#[cfg(unix)]
+impl Drop for RestoreMode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+    }
+}
+
+#[test]
+fn outdated_update_preserves_agents_custom_files_and_nested_dirs() {
+    let profile = common::Profile::new();
+    install_global(&profile);
+    let target = skill_dir(&profile.root);
+    mark_outdated(&target);
+
+    fs::write(target.join("agents/custom.yaml"), "agent: custom\n").unwrap();
+    fs::write(target.join("agents/custom.bin"), [0u8, 127, 255]).unwrap();
+    fs::create_dir_all(target.join("agents/team/nested")).unwrap();
+    fs::write(
+        target.join("agents/team/nested/prompt.md"),
+        "nested agent prompt",
+    )
+    .unwrap();
+    fs::create_dir_all(target.join("agents/empty-dir")).unwrap();
+    fs::write(target.join("references/custom.md"), "custom ref").unwrap();
+    fs::write(target.join("top-notes.txt"), "top level note").unwrap();
+
+    let expected_unknown = vec![
+        "agents/custom.bin".to_string(),
+        "agents/custom.yaml".to_string(),
+        "agents/empty-dir".to_string(),
+        "agents/team".to_string(),
+        "references/custom.md".to_string(),
+        "top-notes.txt".to_string(),
+    ];
+    let before = manager(&profile)
+        .skill_status("claude-code", "global", None)
+        .unwrap();
+    assert_eq!(before.state, multi_search_desktop::InstallState::Outdated);
+    assert!(before.modified_files.is_empty());
+    assert_eq!(before.unknown_entries, expected_unknown);
+
+    let update = manager(&profile).skill_update("claude-code", "global", None, false);
+    assert_eq!(update.status, "updated", "{}", update.reason);
+    assert!(update.verified);
+    assert!(update.backup.is_none());
+    assert_no_update_leftovers(&profile.root);
+
+    assert_eq!(
+        read(&target.join("agents/interface.yaml")),
+        include_str!("../../../skills/multi-search/agents/interface.yaml")
+    );
+    assert_eq!(read(&target.join("agents/custom.yaml")), "agent: custom\n");
+    assert_eq!(
+        fs::read(target.join("agents/custom.bin")).unwrap(),
+        vec![0u8, 127, 255]
+    );
+    assert_eq!(
+        read(&target.join("agents/team/nested/prompt.md")),
+        "nested agent prompt"
+    );
+    assert!(target.join("agents/empty-dir").is_dir());
+    assert_eq!(read(&target.join("references/custom.md")), "custom ref");
+    assert_eq!(read(&target.join("top-notes.txt")), "top level note");
+
+    let after = manager(&profile)
+        .skill_status("claude-code", "global", None)
+        .unwrap();
+    assert_eq!(after.state, multi_search_desktop::InstallState::Current);
+    assert_eq!(after.unknown_entries, expected_unknown);
+}
+
+#[test]
+fn confirmed_overwrite_update_preserves_agents_user_files_and_backs_up_managed_edit() {
+    let profile = common::Profile::new();
+    install_global(&profile);
+    let target = skill_dir(&profile.root);
+
+    fs::write(target.join("agents/interface.yaml"), "edited interface").unwrap();
+    fs::write(target.join("agents/custom.yaml"), "keep custom").unwrap();
+    fs::create_dir_all(target.join("agents/user/nested")).unwrap();
+    fs::write(
+        target.join("agents/user/nested/rule.md"),
+        "keep nested agent rule",
+    )
+    .unwrap();
+    fs::create_dir_all(target.join("references/user/nested")).unwrap();
+    fs::write(
+        target.join("references/user/nested/ref.md"),
+        "keep nested ref",
+    )
+    .unwrap();
+    fs::write(target.join("notes.txt"), "keep top").unwrap();
+
+    let expected_unknown = vec![
+        "agents/custom.yaml".to_string(),
+        "agents/user".to_string(),
+        "notes.txt".to_string(),
+        "references/user".to_string(),
+    ];
+    let status = manager(&profile)
+        .skill_status("claude-code", "global", None)
+        .unwrap();
+    assert_eq!(status.state, multi_search_desktop::InstallState::Modified);
+    assert_eq!(
+        status.modified_files,
+        vec!["agents/interface.yaml".to_string()]
+    );
+    assert_eq!(status.unknown_entries, expected_unknown);
+
+    let blocked = manager(&profile).skill_update("claude-code", "global", None, false);
+    assert_eq!(blocked.status, "blocked");
+    assert!(blocked.reason.contains("需要确认"), "{}", blocked.reason);
+    assert_eq!(read(&target.join("agents/interface.yaml")), "edited interface");
+    assert_eq!(read(&target.join("agents/custom.yaml")), "keep custom");
+
+    let updated = manager(&profile).skill_update("claude-code", "global", None, true);
+    assert_eq!(updated.status, "updated", "{}", updated.reason);
+    assert!(updated.verified);
+    let backup = PathBuf::from(updated.backup.expect("backup path"));
+    assert_eq!(
+        read(&backup.join("agents/interface.yaml")),
+        "edited interface"
+    );
+    assert_eq!(
+        read(&target.join("agents/interface.yaml")),
+        include_str!("../../../skills/multi-search/agents/interface.yaml")
+    );
+    assert_eq!(read(&target.join("agents/custom.yaml")), "keep custom");
+    assert_eq!(
+        read(&target.join("agents/user/nested/rule.md")),
+        "keep nested agent rule"
+    );
+    assert_eq!(
+        read(&target.join("references/user/nested/ref.md")),
+        "keep nested ref"
+    );
+    assert_eq!(read(&target.join("notes.txt")), "keep top");
+    assert_no_update_leftovers(&profile.root);
+
+    let after = manager(&profile)
+        .skill_status("claude-code", "global", None)
+        .unwrap();
+    assert_eq!(after.state, multi_search_desktop::InstallState::Current);
+    assert!(after.modified_files.is_empty());
+    assert_eq!(after.unknown_entries, expected_unknown);
+}
+
+#[test]
+fn remove_plan_and_removal_keep_agents_custom_files_and_nested_dirs() {
+    let profile = common::Profile::new();
+    install_global(&profile);
+    let target = skill_dir(&profile.root);
+
+    fs::write(target.join("agents/custom.yaml"), "keep on remove").unwrap();
+    fs::create_dir_all(target.join("agents/nested/deep")).unwrap();
+    fs::write(
+        target.join("agents/nested/deep/note.md"),
+        "keep nested on remove",
+    )
+    .unwrap();
+
+    let expected_keep = vec![
+        "agents/custom.yaml".to_string(),
+        "agents/nested".to_string(),
+    ];
+    let plan = manager(&profile)
+        .skill_remove_plan("claude-code", "global", None)
+        .unwrap();
+    assert_eq!(plan.status, "ready");
+    assert!(plan.can_remove);
+    assert!(plan.will_delete.contains(&"agents/interface.yaml".to_string()));
+    assert_eq!(plan.will_keep, expected_keep);
+    assert!(!plan
+        .will_delete
+        .iter()
+        .any(|name| name == "agents/custom.yaml" || name == "agents/nested"));
+
+    let removed = manager(&profile).skill_remove("claude-code", "global", None, true);
+    assert_eq!(removed.status, "removed", "{}", removed.reason);
+    assert_eq!(removed.kept, expected_keep);
+    assert!(!target.join("SKILL.md").exists());
+    assert!(!target.join("agents/interface.yaml").exists());
+    assert!(!target.join(".multi-search-install.json").exists());
+    assert!(
+        !target.join("references").exists(),
+        "empty references/ folder should still be removed"
+    );
+    assert_eq!(
+        read(&target.join("agents/custom.yaml")),
+        "keep on remove"
+    );
+    assert_eq!(
+        read(&target.join("agents/nested/deep/note.md")),
+        "keep nested on remove"
+    );
+
+    let status = manager(&profile)
+        .skill_status("claude-code", "global", None)
+        .unwrap();
+    assert_eq!(status.state, multi_search_desktop::InstallState::Unknown);
+    assert_eq!(status.unknown_entries, expected_keep);
+}
+
+#[cfg(unix)]
+#[test]
+fn update_aborts_and_preserves_old_dir_when_agents_contains_symlink() {
+    let profile = common::Profile::new();
+    install_global(&profile);
+    let target = skill_dir(&profile.root);
+    mark_outdated(&target);
+
+    let outside = profile.root.join("outside.txt");
+    fs::write(&outside, "external data").unwrap();
+    fs::write(target.join("agents/custom.yaml"), "precious user file").unwrap();
+    let direct_link = target.join("agents/link.yaml");
+    std::os::unix::fs::symlink(&outside, &direct_link).unwrap();
+
+    let failed = manager(&profile).skill_update("claude-code", "global", None, false);
+    assert_eq!(failed.status, "failed");
+    assert!(!failed.verified);
+    assert!(failed.reason.contains("符号链接"), "{}", failed.reason);
+    assert_eq!(
+        read(&target.join("agents/custom.yaml")),
+        "precious user file"
+    );
+    assert!(fs::symlink_metadata(&direct_link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(read(&outside), "external data");
+    assert_no_update_leftovers(&profile.root);
+    assert_eq!(
+        manager(&profile)
+            .skill_status("claude-code", "global", None)
+            .unwrap()
+            .installed_version
+            .as_deref(),
+        Some("0")
+    );
+
+    // A symlink nested inside a user subfolder under agents/ must also abort safely.
+    fs::remove_file(&direct_link).unwrap();
+    fs::create_dir_all(target.join("agents/nested")).unwrap();
+    let nested_link = target.join("agents/nested/link.yaml");
+    std::os::unix::fs::symlink(&outside, &nested_link).unwrap();
+
+    let nested_failed = manager(&profile).skill_update("claude-code", "global", None, false);
+    assert_eq!(nested_failed.status, "failed");
+    assert!(!nested_failed.verified);
+    assert!(
+        nested_failed.reason.contains("符号链接"),
+        "{}",
+        nested_failed.reason
+    );
+    assert_eq!(
+        read(&target.join("agents/custom.yaml")),
+        "precious user file"
+    );
+    assert!(fs::symlink_metadata(&nested_link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_no_update_leftovers(&profile.root);
+    assert_eq!(
+        manager(&profile)
+            .skill_status("claude-code", "global", None)
+            .unwrap()
+            .installed_version
+            .as_deref(),
+        Some("0")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_agents_dir_is_blocked_without_modifying_external_files() {
+    let profile = common::Profile::new();
+    install_global(&profile);
+    let target = skill_dir(&profile.root);
+    mark_outdated(&target);
+
+    let outside = profile.root.join("outside-agents");
+    fs::rename(target.join("agents"), &outside).unwrap();
+    fs::write(outside.join("custom.yaml"), "external custom").unwrap();
+    std::os::unix::fs::symlink(&outside, target.join("agents")).unwrap();
+
+    let status = manager(&profile)
+        .skill_status("claude-code", "global", None)
+        .unwrap();
+    assert_eq!(status.state, multi_search_desktop::InstallState::Unknown);
+    assert!(!status.can_update);
+
+    let update = manager(&profile).skill_update("claude-code", "global", None, true);
+    assert_eq!(update.status, "blocked");
+    assert!(!update.verified);
+
+    let plan = manager(&profile)
+        .skill_remove_plan("claude-code", "global", None)
+        .unwrap();
+    assert!(!plan.can_remove);
+    let remove = manager(&profile).skill_remove("claude-code", "global", None, true);
+    assert_eq!(remove.status, "blocked");
+
+    assert_eq!(read(&outside.join("custom.yaml")), "external custom");
+    assert!(outside.join("interface.yaml").is_file());
+    assert!(target.join("SKILL.md").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_agents_dir_blocks_update_and_preserves_old_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let profile = common::Profile::new();
+    install_global(&profile);
+    let target = skill_dir(&profile.root);
+    mark_outdated(&target);
+
+    let agents_dir = target.join("agents");
+    fs::write(agents_dir.join("custom.yaml"), "must survive").unwrap();
+    // Execute-only: safe_managed_paths can stat agents/interface.yaml, but unknown_entries cannot list agents/.
+    fs::set_permissions(&agents_dir, fs::Permissions::from_mode(0o111)).unwrap();
+    let guard = RestoreMode {
+        path: agents_dir.clone(),
+        mode: 0o755,
+    };
+
+    let status = manager(&profile)
+        .skill_status("claude-code", "global", None)
+        .unwrap();
+    assert_eq!(status.state, multi_search_desktop::InstallState::Unknown);
+    assert!(
+        status.reason.contains("无法清点目录内容"),
+        "{}",
+        status.reason
+    );
+
+    let blocked = manager(&profile).skill_update("claude-code", "global", None, true);
+    assert_eq!(blocked.status, "blocked");
+    assert!(!blocked.verified);
+    assert!(
+        blocked.reason.contains("无法清点目录内容"),
+        "{}",
+        blocked.reason
+    );
+    assert_no_update_leftovers(&profile.root);
+
+    drop(guard);
+    assert_eq!(read(&agents_dir.join("custom.yaml")), "must survive");
+    assert_eq!(
+        manager(&profile)
+            .skill_status("claude-code", "global", None)
+            .unwrap()
+            .installed_version
+            .as_deref(),
+        Some("0")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_user_file_in_agents_aborts_update_and_preserves_old_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let profile = common::Profile::new();
+    install_global(&profile);
+    let target = skill_dir(&profile.root);
+    mark_outdated(&target);
+
+    fs::write(target.join("agents/custom.yaml"), "keep sibling").unwrap();
+    let secret = target.join("agents/secret.yaml");
+    fs::write(&secret, "do not lose me").unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+    let guard = RestoreMode {
+        path: secret.clone(),
+        mode: 0o644,
+    };
+
+    let failed = manager(&profile).skill_update("claude-code", "global", None, false);
+    assert_eq!(failed.status, "failed");
+    assert!(!failed.verified);
+    assert!(
+        failed.reason.contains("无法保留用户文件"),
+        "{}",
+        failed.reason
+    );
+    assert_no_update_leftovers(&profile.root);
+
+    drop(guard);
+    assert_eq!(read(&secret), "do not lose me");
+    assert_eq!(read(&target.join("agents/custom.yaml")), "keep sibling");
+    assert_eq!(
+        manager(&profile)
+            .skill_status("claude-code", "global", None)
+            .unwrap()
+            .installed_version
+            .as_deref(),
+        Some("0")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn linked_agents_junction_never_modifies_external_files() {
+    let profile = common::Profile::new();
+    install_global(&profile);
+    let target = skill_dir(&profile.root);
+    mark_outdated(&target);
+    let outside = profile.root.join("outside-agents");
+    fs::rename(target.join("agents"), &outside).unwrap();
+    fs::write(outside.join("custom.yaml"), "external custom").unwrap();
+    let link = target.join("agents");
+    let result = std::process::Command::new("cmd.exe")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&outside)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let update = manager(&profile).skill_update("claude-code", "global", None, true);
+    let plan = manager(&profile)
+        .skill_remove_plan("claude-code", "global", None)
+        .unwrap();
+    let outcome = manager(&profile).skill_remove("claude-code", "global", None, true);
+    if fs::symlink_metadata(&link).is_ok() {
+        fs::remove_dir(&link).unwrap();
+    }
+    assert_eq!(update.status, "blocked");
+    assert!(!plan.can_remove);
+    assert_eq!(outcome.status, "blocked");
+    assert_eq!(read(&outside.join("custom.yaml")), "external custom");
+    assert!(outside.join("interface.yaml").is_file());
+    assert!(target.join("SKILL.md").is_file());
+}
