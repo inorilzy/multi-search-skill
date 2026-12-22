@@ -13,6 +13,7 @@ from unittest import mock
 
 from multi_search_mcp.src import service
 from multi_search_mcp.src.plugins.builtin import twitter as twitter_plugin
+from multi_search_mcp.src.scrape import fetch as fetch_mod
 from multi_search_mcp.src.scrape import stage as scrape_stage
 from multi_search_mcp.src.search.search_runner import ProviderSpec
 from multi_search_mcp.src.state.content_store import ContentStore
@@ -628,6 +629,154 @@ class H02TwitterCacheIsolationTests(unittest.TestCase):
             api.detail_calls,
             [("101", ACCOUNT_A["auth_token"]), ("101", ACCOUNT_A["auth_token"])],
         )
+
+    def _assert_toctou_snapshot_consistency(
+        self,
+        cookie_file: Path,
+        *,
+        config: dict,
+        keys: dict | None = None,
+    ) -> None:
+        cookie_file.parent.mkdir(parents=True, exist_ok=True)
+        cookie_file.write_text(json.dumps(ACCOUNT_A), encoding="utf-8")
+        config_before = json.loads(json.dumps(config))
+        keys_before = json.loads(json.dumps(keys)) if keys is not None else None
+
+        api = _SessionAwareXKitFixture()
+        orig_run_scrape_raw = fetch_mod.run_scrape_raw
+        switched = False
+
+        def switch_a_to_b_on_entry(*args, **kwargs):
+            nonlocal switched
+            if not switched:
+                switched = True
+                cookie_file.write_text(json.dumps(ACCOUNT_B), encoding="utf-8")
+            return orig_run_scrape_raw(*args, **kwargs)
+
+        with (
+            api.patched(),
+            mock.patch.object(fetch_mod, "run_scrape_raw", side_effect=switch_a_to_b_on_entry),
+        ):
+            first = service.run_fetch_source(
+                {"url": self.url},
+                state_store=self.store,
+                keys=keys,
+                config=config,
+            )
+            self.assertTrue(switched)
+            self.assertFalse(first["cache_hit"])
+            self.assertIn("account Alpha", first["body"])
+            self.assertNotIn("account Bravo", first["body"])
+
+            # Restore file back to Account A and issue a new request for the same URL:
+            # cache hit must return Account A's body, never Account B's.
+            cookie_file.write_text(json.dumps(ACCOUNT_A), encoding="utf-8")
+            second = service.run_fetch_source(
+                {"url": self.url},
+                state_store=self.store,
+                keys=keys,
+                config=config,
+            )
+            self.assertTrue(second["cache_hit"])
+            self.assertIn("account Alpha", second["body"])
+            self.assertNotIn("account Bravo", second["body"])
+
+            # Switching to Account B on a fresh request must miss cache and fetch Account B.
+            cookie_file.write_text(json.dumps(ACCOUNT_B), encoding="utf-8")
+            third = service.run_fetch_source(
+                {"url": self.url},
+                state_store=self.store,
+                keys=keys,
+                config=config,
+            )
+            self.assertFalse(third["cache_hit"])
+            self.assertIn("account Bravo", third["body"])
+            self.assertNotIn("account Alpha", third["body"])
+
+        self.assertEqual(
+            api.detail_calls,
+            [("101", ACCOUNT_A["auth_token"]), ("101", ACCOUNT_B["auth_token"])],
+        )
+        self.assertEqual(config, config_before)
+        if keys is not None:
+            self.assertEqual(keys, keys_before)
+        self._assert_no_secrets_persisted(first, second, third)
+
+    def test_explicit_cookie_path_snapshot_prevents_toctou_cache_poisoning(self):
+        cookie_file = self.root / "explicit-toctou-cookies.json"
+        self._assert_toctou_snapshot_consistency(
+            cookie_file,
+            config={"twitter_cookies_path": str(cookie_file)},
+        )
+
+    def test_default_cookie_file_snapshot_prevents_toctou_cache_poisoning(self):
+        default_cookie = self.home / ".mcp-twikit" / "cookies.json"
+        self._assert_toctou_snapshot_consistency(
+            default_cookie,
+            config={},
+        )
+
+    def test_explicit_keys_path_priority_uses_snapshot_without_reread_or_mutation(self):
+        cookie_file = self.root / "priority-toctou-cookies.json"
+        caller_keys = {
+            "twitter_cookies_path": str(cookie_file),
+            "twitter": dict(ACCOUNT_C),
+        }
+        self._assert_toctou_snapshot_consistency(
+            cookie_file,
+            config={},
+            keys=caller_keys,
+        )
+        snapshot = twitter_plugin.PLUGIN.platform_scraper.resolve_credential_snapshot(caller_keys)
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(snapshot.credential, ACCOUNT_B)
+        self.assertNotIn(ACCOUNT_B["auth_token"], repr(snapshot))
+        self.assertNotIn(ACCOUNT_B["ct0"], repr(snapshot))
+
+    def test_missing_cookie_at_scope_time_never_publishes_reusable_cache_if_file_appears_later(self):
+        cookie_file = self.root / "late-appear-cookies.json"
+        cfg = {"twitter_cookies_path": str(cookie_file)}
+        api = _SessionAwareXKitFixture()
+        orig_run_scrape_raw = fetch_mod.run_scrape_raw
+
+        def create_b_on_entry(*args, **kwargs):
+            if not cookie_file.exists():
+                cookie_file.write_text(json.dumps(ACCOUNT_B), encoding="utf-8")
+            return orig_run_scrape_raw(*args, **kwargs)
+
+        with (
+            api.patched(),
+            mock.patch.object(fetch_mod, "run_scrape_raw", side_effect=create_b_on_entry),
+        ):
+            first = service.run_fetch_source(
+                {"url": self.url},
+                state_store=self.store,
+                config=cfg,
+            )
+            self.assertFalse(first["cache_hit"])
+            self.assertIn("account Bravo", first["body"])
+            self.assertEqual(ContentStore(self.store).get(first["source_id"])["cache_scope"], "")
+
+            # Subsequent request with Account B must not hit the unscoped row, and
+            # explicit read_source on first["source_id"] stays readable.
+            second = service.run_fetch_source(
+                {"url": self.url},
+                state_store=self.store,
+                config=cfg,
+            )
+            self.assertFalse(second["cache_hit"])
+            self.assertIn("account Bravo", second["body"])
+            read_first = service.run_read_source(
+                {"source_id": first["source_id"]},
+                state_store=self.store,
+            )
+            self.assertIn("account Bravo", read_first["content"])
+
+        self.assertEqual(
+            api.detail_calls,
+            [("101", ACCOUNT_B["auth_token"]), ("101", ACCOUNT_B["auth_token"])],
+        )
+        self._assert_no_secrets_persisted(first, second)
 
 
 if __name__ == "__main__":

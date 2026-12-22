@@ -75,6 +75,7 @@ def run_scrape_raw(
     config: dict | None = None,
     deadline: float | None = None,
     runtime_timeout: float | None = None,
+    platform_credential=None,
 ) -> tuple[dict, list[dict], int]:
     """Execute shared state-aware scraping before applying a public projection."""
     resolved_config = runtime.load_config_safe(None) if config is None else dict(config)
@@ -104,9 +105,11 @@ def run_scrape_raw(
     )
     platform_spec = platform_scraper_for(request.url)
     platform_kwargs = (
-        {"twitter_cookies": next(
-            (runtime_keys[entry] for entry in platform_spec.credential_entries if runtime_keys.get(entry)),
-            "",
+        {"twitter_cookies": (
+            platform_credential if platform_credential is not None else next(
+                (runtime_keys[entry] for entry in platform_spec.credential_entries if runtime_keys.get(entry)),
+                "",
+            )
         )}
         if platform_spec is not None else {}
     )

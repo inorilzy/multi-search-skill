@@ -90,6 +90,14 @@ class ScrapeBackendSpec:
 
 
 @dataclass(frozen=True)
+class PlatformCredentialSnapshot:
+    """One resolved platform credential and its opaque session fingerprint."""
+
+    identity: str
+    credential: Any = field(repr=False)
+
+
+@dataclass(frozen=True)
 class PlatformScraperSpec:
     """A dedicated scraper that owns every URL it matches, ahead of the scrape chain.
 
@@ -100,7 +108,9 @@ class PlatformScraperSpec:
     body, in lookup priority order, and scope the cache with ``cache_scope_prefix``.
     Optional ``cache_identity`` resolves an opaque session fingerprint from
     runtime keys, returning ``None`` when identity cannot be reliably determined
-    so cross-request cache reuse is disabled.
+    so cross-request cache reuse is disabled. Optional ``credential_snapshot``
+    resolves both the opaque fingerprint and the normalized credential once so
+    cache scoping and scraping share the exact same effective session.
     """
 
     name: str
@@ -111,6 +121,53 @@ class PlatformScraperSpec:
     cache_scope_prefix: str
     excludes_prefetched_body: bool = True
     cache_identity: Callable[[dict], str | None] | None = None
+    credential_snapshot: Callable[[dict], PlatformCredentialSnapshot | None] | None = None
+
+    def resolve_credential_snapshot(self, keys: dict) -> PlatformCredentialSnapshot | None:
+        """Resolve one normalized credential snapshot and opaque identity, or ``None``."""
+        if self.credential_snapshot is None:
+            return None
+        snapshot = self.credential_snapshot(keys)
+        if snapshot is None or not snapshot.identity:
+            return None
+        return snapshot
+
+    def _scope_from_payload(self, payload: dict) -> str:
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+        return self.cache_scope_prefix + digest
+
+    def resolve_cache_context(
+        self,
+        keys: dict,
+        source_providers: list,
+        backends: list,
+        scoped_keys: dict,
+    ) -> tuple[str, Any]:
+        """Compute ``(cache_scope, credential_snapshot)`` from a single credential read."""
+        if self.credential_snapshot is not None:
+            snapshot = self.resolve_credential_snapshot(keys)
+            if snapshot is None:
+                return "", None
+            return self._scope_from_payload({
+                "platform": self.name,
+                "providers": sorted(source_providers),
+                "session": snapshot.identity,
+            }), snapshot.credential
+        if self.cache_identity is not None:
+            identity = self.cache_identity(keys)
+            if not identity:
+                return "", None
+            return self._scope_from_payload({
+                "platform": self.name,
+                "providers": sorted(source_providers),
+                "session": identity,
+            }), None
+        return self._scope_from_payload({
+            "platform": self.name,
+            "providers": sorted(source_providers),
+            "backends": backends,
+            "keys": scoped_keys,
+        }), None
 
     def cache_scope(
         self,
@@ -120,24 +177,8 @@ class PlatformScraperSpec:
         scoped_keys: dict,
     ) -> str:
         """Compute a session-isolated cache scope, or ``""`` when identity is unreliable."""
-        if self.cache_identity is not None:
-            identity = self.cache_identity(keys)
-            if not identity:
-                return ""
-            payload = {
-                "platform": self.name,
-                "providers": sorted(source_providers),
-                "session": identity,
-            }
-        else:
-            payload = {
-                "platform": self.name,
-                "providers": sorted(source_providers),
-                "backends": backends,
-                "keys": scoped_keys,
-            }
-        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
-        return self.cache_scope_prefix + digest
+        scope, _credential = self.resolve_cache_context(keys, source_providers, backends, scoped_keys)
+        return scope
 
 
 @dataclass(frozen=True)
