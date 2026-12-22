@@ -1,5 +1,11 @@
 """Twitter / X provider declaration."""
+import hashlib
+import json
+import os
+
 from ..base import AuthMethod, PlatformScraperSpec, ProviderPlugin
+
+_TWITTER_CREDENTIAL_ENTRIES = ('twitter_cookies_path', 'twitter', 'twitter_cookies')
 
 
 def _scraper():
@@ -8,6 +14,43 @@ def _scraper():
     from ...scrape.scrapers import twitter
 
     return twitter
+
+
+def _twitter_cache_identity(keys: dict) -> str | None:
+    """Return an opaque SHA-256 fingerprint of the effective normalized X session.
+
+    Uses the same credential lookup order and cookie loader as the X scraper so
+    in-place cookie file replacements, deletions, and format variations are
+    reflected accurately. Returns ``None`` when no valid session can be resolved
+    so callers avoid cross-request cache reuse.
+    """
+    from ...providers.xkit import load_twitter_cookies
+
+    source_keys = keys or {}
+    raw = next(
+        (source_keys[entry] for entry in _TWITTER_CREDENTIAL_ENTRIES if source_keys.get(entry)),
+        "",
+    )
+    if not isinstance(raw, (str, os.PathLike, dict, list)):
+        return None
+    try:
+        normalized = load_twitter_cookies(raw)
+    except Exception:
+        return None
+    if not isinstance(normalized, dict):
+        return None
+    if not all(
+        isinstance(normalized.get(name), str) and normalized[name].strip()
+        for name in ("auth_token", "ct0")
+    ):
+        return None
+    try:
+        canonical = json.dumps(
+            normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        )
+    except (TypeError, ValueError):
+        return None
+    return hashlib.sha256(b"twitter-session-v1\0" + canonical.encode("utf-8")).hexdigest()
 
 
 def search_specs():
@@ -47,7 +90,8 @@ PLUGIN = ProviderPlugin(
         scrape=lambda url, credential, *, timeout, deadline: _scraper().scrape_url_twitter(
             url, cookies=credential, timeout=timeout, deadline=deadline,
         ),
-        credential_entries=('twitter_cookies_path', 'twitter', 'twitter_cookies'),
+        credential_entries=_TWITTER_CREDENTIAL_ENTRIES,
         cache_scope_prefix='twitter-detail-v1:',
+        cache_identity=_twitter_cache_identity,
     ),
 )

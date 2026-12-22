@@ -1,6 +1,8 @@
 """Contracts shared by built-in provider plugins and their callers."""
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -96,6 +98,9 @@ class PlatformScraperSpec:
     as ``(url, credential, *, timeout, deadline)`` and returns a raw scrape
     result. ``credential_entries`` lists the runtime key names that affect the
     body, in lookup priority order, and scope the cache with ``cache_scope_prefix``.
+    Optional ``cache_identity`` resolves an opaque session fingerprint from
+    runtime keys, returning ``None`` when identity cannot be reliably determined
+    so cross-request cache reuse is disabled.
     """
 
     name: str
@@ -105,6 +110,34 @@ class PlatformScraperSpec:
     credential_entries: tuple[str, ...]
     cache_scope_prefix: str
     excludes_prefetched_body: bool = True
+    cache_identity: Callable[[dict], str | None] | None = None
+
+    def cache_scope(
+        self,
+        keys: dict,
+        source_providers: list,
+        backends: list,
+        scoped_keys: dict,
+    ) -> str:
+        """Compute a session-isolated cache scope, or ``""`` when identity is unreliable."""
+        if self.cache_identity is not None:
+            identity = self.cache_identity(keys)
+            if not identity:
+                return ""
+            payload = {
+                "platform": self.name,
+                "providers": sorted(source_providers),
+                "session": identity,
+            }
+        else:
+            payload = {
+                "platform": self.name,
+                "providers": sorted(source_providers),
+                "backends": backends,
+                "keys": scoped_keys,
+            }
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+        return self.cache_scope_prefix + digest
 
 
 @dataclass(frozen=True)
