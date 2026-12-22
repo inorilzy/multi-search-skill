@@ -5,7 +5,7 @@
 //! `skill::{FILES, MARKER, ...}`, forming a cycle.
 use crate::{windows_util, RuntimeEnvironment};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -119,6 +119,29 @@ pub(crate) fn file_names() -> Vec<String> {
     FILES.iter().map(|(name, _)| (*name).to_string()).collect()
 }
 
+/// Every managed parent directory implied by `files`, deduplicated and sorted lexicographically.
+/// Nested managed paths such as `a/b/c.md` yield both `a` and `a/b`.
+pub(crate) fn managed_parent_dirs_from<'a>(
+    files: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut dirs = BTreeSet::new();
+    for name in files {
+        let mut prefix = name;
+        while let Some((parent, _)) = prefix.rsplit_once('/') {
+            if !parent.is_empty() {
+                dirs.insert(parent.to_string());
+            }
+            prefix = parent;
+        }
+    }
+    dirs.into_iter().collect()
+}
+
+/// Every managed parent directory implied by `FILES`, deduplicated and sorted lexicographically.
+pub(crate) fn managed_parent_dirs() -> Vec<String> {
+    managed_parent_dirs_from(FILES.iter().map(|(name, _)| *name))
+}
+
 pub(crate) fn home_directory(environment: &RuntimeEnvironment) -> Option<PathBuf> {
     environment
         .variables
@@ -183,21 +206,25 @@ const MANAGED_ANCESTOR_DEPTH: usize = 3;
 /// and `/tmp -> private/tmp`, and home or project folders may legitimately sit behind a link.
 pub(crate) fn safe_managed_paths(directory: &Path) -> bool {
     for ancestor in directory.ancestors().take(MANAGED_ANCESTOR_DEPTH) {
-        if let Ok(metadata) = fs::symlink_metadata(ancestor) {
-            if windows_util::is_link(&metadata) || !metadata.is_dir() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) if windows_util::is_link(&metadata) || !metadata.is_dir() => {
                 return false;
             }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return false,
+            _ => {}
+        }
+    }
+    for parent in managed_parent_dirs() {
+        match fs::symlink_metadata(directory.join(&parent)) {
+            Ok(metadata) if windows_util::is_link(&metadata) || !metadata.is_dir() => {
+                return false;
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return false,
+            _ => {}
         }
     }
     for (name, _) in FILES.iter().copied().chain(std::iter::once((MARKER, ""))) {
         let path = directory.join(name);
-        if let Some(parent) = path.parent() {
-            if let Ok(metadata) = fs::symlink_metadata(parent) {
-                if windows_util::is_link(&metadata) || !metadata.is_dir() {
-                    return false;
-                }
-            }
-        }
         match fs::symlink_metadata(path) {
             Ok(metadata) if windows_util::is_link(&metadata) || !metadata.is_file() => return false,
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return false,
