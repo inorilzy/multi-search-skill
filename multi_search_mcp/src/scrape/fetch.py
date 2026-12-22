@@ -122,20 +122,17 @@ def run_fetch_source(
         if not prefetched_body:
             runtime_keys = runtime.load_runtime_keys(resolved_config) if keys is None else dict(keys)
             if content_store and retention.persist_body:
-                # Hash only the credentials that can affect this source's body,
-                # not every configured provider: an unrelated key rotation must
-                # not invalidate a still-authorized cached body.
+                # Hash only body-affecting credentials, not unrelated search keys.
                 scope_backends = list(request.backends or configured_scrape_backends(resolved_config))
-                cache_scope = hashlib.sha256(json.dumps({
-                    "providers": sorted(source_providers),
-                    "backends": scope_backends,
-                    "keys": _scope_keys(runtime_keys, source_providers, scope_backends),
-                }, sort_keys=True).encode("utf-8")).hexdigest()
-                if platform_spec is not None:
-                    cache_scope = platform_spec.cache_scope_prefix + cache_scope
-                cached = content_store.reuse_for_url(
-                    source_id, canonical_url=canonicalize_url(url), cache_scope=cache_scope,
+                scoped_keys = _scope_keys(runtime_keys, source_providers, scope_backends, platform_spec)
+                cache_scope = (
+                    platform_spec.cache_scope(runtime_keys, source_providers, scope_backends, scoped_keys)
+                    if platform_spec is not None else hashlib.sha256(json.dumps({
+                        "providers": sorted(source_providers), "backends": scope_backends, "keys": scoped_keys,
+                    }, sort_keys=True).encode("utf-8")).hexdigest()
                 )
+                if cache_scope:
+                    cached = content_store.reuse_for_url(source_id, canonical_url=canonicalize_url(url), cache_scope=cache_scope)
     if cached is not None:
         debug_log.log_fetch(
             source_id, url, fetch_started, how="cache_hit", backend="content-store",
@@ -241,7 +238,7 @@ def run_fetch_source(
     return response
 
 
-def _scope_keys(keys: dict, source_providers: list, backends) -> dict:
+def _scope_keys(keys: dict, source_providers: list, backends, platform_spec=None) -> dict:
     """Body-affecting credentials: scrape backends and platform scraper keys, not search keys."""
     wanted = {str(name) for name in (backends or [])}
     for provider in source_providers:
@@ -251,6 +248,8 @@ def _scope_keys(keys: dict, source_providers: list, backends) -> dict:
             continue
         if plugin.platform_scraper is not None:
             wanted.update(plugin.platform_scraper.credential_entries)
+    if platform_spec is not None:
+        wanted.update(platform_spec.credential_entries)
     for name in list(wanted):
         capability = PROVIDER_CAPABILITIES.get(name)
         key_name = getattr(getattr(capability, "operation", None), "key_name", None)
