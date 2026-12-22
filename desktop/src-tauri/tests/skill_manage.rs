@@ -895,43 +895,83 @@ fn unreadable_agents_dir_blocks_update_and_preserves_old_dir() {
 
     let agents_dir = target.join("agents");
     fs::write(agents_dir.join("custom.yaml"), "must survive").unwrap();
-    // Execute-only: safe_managed_paths can stat agents/interface.yaml, but unknown_entries cannot list agents/.
-    fs::set_permissions(&agents_dir, fs::Permissions::from_mode(0o111)).unwrap();
+    // Non-readable (write+execute): safe_managed_paths can stat agents/interface.yaml,
+    // unprivileged unknown_entries cannot list agents/, and read-privileged processes
+    // without write override can still clean up the swapped old directory.
+    fs::set_permissions(&agents_dir, fs::Permissions::from_mode(0o311)).unwrap();
     let guard = RestoreMode {
         path: agents_dir.clone(),
         mode: 0o755,
     };
 
-    let status = manager(&profile)
-        .skill_status("claude-code", "global", None)
-        .unwrap();
-    assert_eq!(status.state, multi_search_desktop::InstallState::Unknown);
-    assert!(
-        status.reason.contains("无法清点目录内容"),
-        "{}",
-        status.reason
-    );
+    let dir_restricted = match fs::read_dir(&agents_dir)
+        .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())
+    {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+        Ok(_) => false,
+        Err(error) => panic!("unexpected error probing unreadable agents dir: {error}"),
+    };
 
-    let blocked = manager(&profile).skill_update("claude-code", "global", None, true);
-    assert_eq!(blocked.status, "blocked");
-    assert!(!blocked.verified);
-    assert!(
-        blocked.reason.contains("无法清点目录内容"),
-        "{}",
-        blocked.reason
-    );
-    assert_no_update_leftovers(&profile.root);
-
-    drop(guard);
-    assert_eq!(read(&agents_dir.join("custom.yaml")), "must survive");
-    assert_eq!(
-        manager(&profile)
+    if dir_restricted {
+        let status = manager(&profile)
             .skill_status("claude-code", "global", None)
-            .unwrap()
-            .installed_version
-            .as_deref(),
-        Some("0")
-    );
+            .unwrap();
+        assert_eq!(status.state, multi_search_desktop::InstallState::Unknown);
+        assert!(
+            status.reason.contains("无法清点目录内容"),
+            "{}",
+            status.reason
+        );
+
+        let blocked = manager(&profile).skill_update("claude-code", "global", None, true);
+        assert_eq!(blocked.status, "blocked");
+        assert!(!blocked.verified);
+        assert!(
+            blocked.reason.contains("无法清点目录内容"),
+            "{}",
+            blocked.reason
+        );
+        assert_no_update_leftovers(&profile.root);
+
+        drop(guard);
+        assert_eq!(read(&agents_dir.join("custom.yaml")), "must survive");
+        assert_eq!(
+            manager(&profile)
+                .skill_status("claude-code", "global", None)
+                .unwrap()
+                .installed_version
+                .as_deref(),
+            Some("0")
+        );
+    } else {
+        // Privileged processes (e.g. root / CAP_DAC_READ_SEARCH) bypass mode 0o311;
+        // verify status and update match the actual readable behavior.
+        let status = manager(&profile)
+            .skill_status("claude-code", "global", None)
+            .unwrap();
+        assert_eq!(status.state, multi_search_desktop::InstallState::Outdated);
+        assert_eq!(
+            status.unknown_entries,
+            vec!["agents/custom.yaml".to_string()]
+        );
+
+        let updated = manager(&profile).skill_update("claude-code", "global", None, true);
+        assert_eq!(updated.status, "updated", "{}", updated.reason);
+        assert!(updated.verified);
+        assert_no_update_leftovers(&profile.root);
+
+        drop(guard);
+        assert_eq!(read(&agents_dir.join("custom.yaml")), "must survive");
+        let after = manager(&profile)
+            .skill_status("claude-code", "global", None)
+            .unwrap();
+        assert_eq!(after.state, multi_search_desktop::InstallState::Current);
+        assert_eq!(after.installed_version, Some(skill_version()));
+        assert_eq!(
+            after.unknown_entries,
+            vec!["agents/custom.yaml".to_string()]
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -952,27 +992,58 @@ fn unreadable_user_file_in_agents_aborts_update_and_preserves_old_dir() {
         mode: 0o644,
     };
 
-    let failed = manager(&profile).skill_update("claude-code", "global", None, false);
-    assert_eq!(failed.status, "failed");
-    assert!(!failed.verified);
-    assert!(
-        failed.reason.contains("无法保留用户文件"),
-        "{}",
-        failed.reason
-    );
-    assert_no_update_leftovers(&profile.root);
+    let file_restricted = match fs::read(&secret) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+        Ok(_) => false,
+        Err(error) => panic!("unexpected error probing unreadable user file: {error}"),
+    };
 
-    drop(guard);
-    assert_eq!(read(&secret), "do not lose me");
-    assert_eq!(read(&target.join("agents/custom.yaml")), "keep sibling");
-    assert_eq!(
-        manager(&profile)
+    if file_restricted {
+        let failed = manager(&profile).skill_update("claude-code", "global", None, false);
+        assert_eq!(failed.status, "failed");
+        assert!(!failed.verified);
+        assert!(
+            failed.reason.contains("无法保留用户文件"),
+            "{}",
+            failed.reason
+        );
+        assert_no_update_leftovers(&profile.root);
+
+        drop(guard);
+        assert_eq!(read(&secret), "do not lose me");
+        assert_eq!(read(&target.join("agents/custom.yaml")), "keep sibling");
+        assert_eq!(
+            manager(&profile)
+                .skill_status("claude-code", "global", None)
+                .unwrap()
+                .installed_version
+                .as_deref(),
+            Some("0")
+        );
+    } else {
+        // Privileged processes (e.g. root / CAP_DAC_READ_SEARCH) bypass mode 0o000;
+        // verify update succeeds while preserving both user files.
+        let updated = manager(&profile).skill_update("claude-code", "global", None, false);
+        assert_eq!(updated.status, "updated", "{}", updated.reason);
+        assert!(updated.verified);
+        assert_no_update_leftovers(&profile.root);
+
+        drop(guard);
+        assert_eq!(read(&secret), "do not lose me");
+        assert_eq!(read(&target.join("agents/custom.yaml")), "keep sibling");
+        let after = manager(&profile)
             .skill_status("claude-code", "global", None)
-            .unwrap()
-            .installed_version
-            .as_deref(),
-        Some("0")
-    );
+            .unwrap();
+        assert_eq!(after.state, multi_search_desktop::InstallState::Current);
+        assert_eq!(after.installed_version, Some(skill_version()));
+        assert_eq!(
+            after.unknown_entries,
+            vec![
+                "agents/custom.yaml".to_string(),
+                "agents/secret.yaml".to_string(),
+            ]
+        );
+    }
 }
 
 #[cfg(windows)]
