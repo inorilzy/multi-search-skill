@@ -1,6 +1,6 @@
 # 文档索引
 
-本目录存放设计、审查、验收和 provider 参考文档。**只有“现行文档”描述当前代码**；带日期的审查/验收记录、证据目录和 `history/` 下的架构材料是历史快照，不再随代码更新。历史资料保留原路径，避免破坏证据之间的引用。
+本目录存放设计、审查、验收和 provider 参考文档。**只有“现行文档”描述当前代码**；带日期或提交哈希的审查/验收记录、证据目录和 `history/` 下的架构材料是历史快照，不再随代码更新（含独立跟踪区的审查清单仅更新其跟踪区）。历史资料保留原路径，避免破坏证据之间的引用。
 
 现行产品入口和桌面端能力见 [仓库 README](../README.md)；搜索概念定义见 [CONTEXT.md](../CONTEXT.md)。MCP `server.py` 入口已在去 MCP 迁移中删除，任何仍描述它的文档都只作历史参考。
 
@@ -37,12 +37,13 @@
 | [Rust/Tauri 修复与验证](../desktop/src-tauri/REVIEW-2026-10-22.md) | 桌面后端本轮实现、验证与保留边界，不等同真实 bundle 发布验收。 |
 | [verification-evidence/](verification-evidence/) | t14/t18 复验的原始日志、起止哈希、浏览器截图与复验脚本（`browser-check.mjs`、`cookie-rotation-check.py`、`t18-local-proxy.py` 等）。 |
 
-## 历史记录（按日期，不再更新）
+## 历史记录（按日期或提交，不再更新正文）
 
 这些文档保留当时的审查、验收或发布语境，结论可能已被后续修复改变。
 
 | 文档 | 内容 |
 |---|---|
+| [review-1bdadd8.md](review-1bdadd8.md) | 针对提交 `1bdadd8` 的全仓多模型审查清单（历史审查与问题来源，非现行规范；含独立处理状态跟踪区）。 |
 | [candidate-first-release.md](candidate-first-release.md) | 0.4.0 发布说明；仍描述 MCP 入口，仅作历史发布语境。 |
 | [legacy-skill.md](legacy-skill.md) | 旧版 Skill 与调用方式存档。 |
 | [legacy-scrape-cleanup-2026-09-12.md](legacy-scrape-cleanup-2026-09-12.md) | 旧抓取链清理记录。 |
