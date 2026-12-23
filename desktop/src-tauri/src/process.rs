@@ -29,6 +29,31 @@ use windows_sys::Win32::{
 };
 
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
+#[cfg(unix)]
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+#[cfg(unix)]
+fn signal_process_group(pid: u32, sig: i32) -> io::Result<()> {
+    let pgid = i32::try_from(pid).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "process group id out of range")
+    })?;
+    if pgid <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to signal non-positive process group id",
+        ));
+    }
+    let rc = unsafe { kill(-pgid, sig) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
 #[cfg(windows)]
 pub(crate) struct OwnedJob(HANDLE);
 #[cfg(windows)]
@@ -224,6 +249,7 @@ pub(crate) struct OwnedProcess {
     stderr: Arc<Mutex<Vec<u8>>>,
     readers: Vec<thread::JoinHandle<()>>,
     truncated: Arc<std::sync::atomic::AtomicBool>,
+    finished: bool,
 }
 
 /// Copy whole lines out of a growing stdout buffer. `flush` takes the trailing partial line too;
@@ -322,6 +348,7 @@ impl OwnedProcess {
             stderr,
             readers,
             truncated,
+            finished: false,
         })
     }
     pub(crate) fn terminate(&mut self) {
@@ -330,9 +357,8 @@ impl OwnedProcess {
         #[cfg(unix)]
         {
             // Signal the child's own group (pgid == child pid), stopping descendants the CLI
-            // spawned instead of orphaning them. Only that group is touched, never the caller's.
-            let group = format!("-{}", self.child.id());
-            let _ = Command::new("kill").args(["-KILL", "--", &group]).status();
+            // spawned instead of orphaning them, without relying on an external `kill` binary.
+            let _ = signal_process_group(self.child.id(), SIGKILL);
             let _ = self.child.kill();
         }
         #[cfg(not(any(windows, unix)))]
@@ -362,6 +388,7 @@ impl OwnedProcess {
     pub(crate) fn finish(mut self, code: Option<i32>, timed_out: bool) -> Output {
         self.terminate();
         let _ = self.child.wait();
+        self.finished = true;
         for reader in self.readers.drain(..) {
             let _ = reader.join();
         }
@@ -382,8 +409,12 @@ impl OwnedProcess {
 }
 impl Drop for OwnedProcess {
     fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
         self.terminate();
         let _ = self.child.wait();
+        self.finished = true;
     }
 }
 
@@ -534,3 +565,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/process_v02_v07.rs"]
+mod process_v02_v07;
