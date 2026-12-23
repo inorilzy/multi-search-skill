@@ -285,14 +285,67 @@ class MacosSitePackages(unittest.TestCase):
             calls = []
             import build_cli_release
             original = build_cli_release._uv_install
-            build_cli_release._uv_install = lambda args, site_arg, what, platform: calls.append((args, site_arg, platform))
+
+            def fake_uv_install(args, site_arg, what, platform, *, environ=None, runner=None):
+                calls.append((args, site_arg, platform, environ, runner))
+
+            env = {"PATH": "/usr/bin:/bin", "UV_CACHE_DIR": str(root / "uv-cache")}
+            sentinel_runner = object()
+            build_cli_release._uv_install = fake_uv_install
             try:
-                install_runtime(runtime, req, wheel, target="macos")
+                install_runtime(runtime, req, wheel, target="macos", environ=env, runner=sentinel_runner)
             finally:
                 build_cli_release._uv_install = original
             self.assertEqual(len(calls), 2)
-            self.assertEqual(calls[0][1], site)
-            self.assertEqual(calls[0][2], "aarch64-apple-darwin")
+            for call in calls:
+                self.assertEqual(call[1], site)
+                self.assertEqual(call[2], "aarch64-apple-darwin")
+                self.assertIs(call[3], env)
+                self.assertIs(call[4], sentinel_runner)
+
+    def test_macos_install_runtime_strips_signing_env_and_preserves_normal_vars(self):
+        from unittest.mock import patch
+        import build_cli_release
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime = root / "rt"
+            req = root / "req.txt"
+            req.write_text("")
+            wheel = root / "w.whl"
+            wheel.write_bytes(b"w")
+            signing_vars = {
+                "WINDOWS_SIGN_CERT_BASE64": "c3ludGhldGlj",
+                "WINDOWS_SIGN_CERT_PASSWORD": "synthetic-password",
+                "WINDOWS_SIGN_REQUIRED": "1",
+                "WINDOWS_SIGN_TIMESTAMP_URL": "https://example.invalid/ts",
+                "MULTI_SEARCH_SIGN_SCRIPT": "/synthetic/sign.py",
+            }
+            normal_vars = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(root / "home"),
+                "UV_CACHE_DIR": str(root / "uv-cache"),
+            }
+            env = {**normal_vars, **signing_vars}
+            seen = []
+
+            def fake_run(command, **kwargs):
+                seen.append((command, kwargs.get("env")))
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            install_runtime(runtime, req, wheel, target="macos", environ=env, runner=fake_run)
+            with patch.dict(os.environ, env, clear=False), \
+                 patch.object(build_cli_release.subprocess, "run", side_effect=fake_run):
+                install_runtime(runtime, req, wheel, target="macos")
+
+            self.assertEqual(len(seen), 4)
+            for command, child_env in seen:
+                self.assertEqual(command[:4], ["uv", "pip", "install", "--offline"])
+                self.assertIsInstance(child_env, dict)
+                for key in signing_vars:
+                    self.assertNotIn(key, child_env)
+                for key, value in normal_vars.items():
+                    self.assertEqual(child_env.get(key), value)
 
 
 @unittest.skipIf(sys.platform == "win32", "uses a POSIX shell fake interpreter")
