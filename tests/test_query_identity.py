@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 import threading
 import time
 
@@ -14,6 +15,27 @@ def stable_hits(response):
 
 
 class QueryIdentityTests(unittest.TestCase):
+    def test_early_wakeup_does_not_discard_provider_result(self):
+        ready = threading.Event()
+
+        from multi_search_mcp.src.search import search_runner
+        wait = search_runner.wait
+
+        def early_wakeup(futures, **kwargs):
+            if ready.is_set():
+                return wait(futures, **kwargs)
+            ready.set()
+            return set(), set(futures)
+
+        def provider(query):
+            self.assertTrue(ready.wait(timeout=2))
+            return [{"source": "brave", "title": query, "url": "https://example.com/ready"}]
+
+        with mock.patch.object(search_runner, "wait", side_effect=early_wakeup):
+            response, _ = self.search(call=provider)
+        self.assertTrue(ready.is_set())
+        self.assertTrue(response["results"])
+
     def test_queued_expansion_does_not_extend_search_deadline(self):
         release = threading.Event()
         calls = []

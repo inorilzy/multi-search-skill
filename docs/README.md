@@ -8,6 +8,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [desktop-release-0.4.5.md](desktop-release-0.4.5.md) | Windows 并发统计、搜索时限、IPv6 站点及 Python 兼容性修复。 |
 | [desktop-release-0.4.4.md](desktop-release-0.4.4.md) | 账号与缓存隔离、配置恢复、跨平台搜索和更新修复。 |
 | [desktop-release-0.4.3.md](desktop-release-0.4.3.md) | X 登录与帖子抓取、Cookie 导入和抓取设置草稿修复。 |
 | [desktop-release-0.4.2.md](desktop-release-0.4.2.md) | 三平台桌面版 0.4.2 的账号与用量、搜索可视化、SerpApi 链接还原及验证边界。 |

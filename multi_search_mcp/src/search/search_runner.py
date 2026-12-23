@@ -622,6 +622,10 @@ class SearchRunner:
                     return_when=FIRST_COMPLETED,
                 )
             if not done:
+                # A Windows timed wait can wake just before the monotonic deadline.
+                # Keep this query's slot until its budget actually expires.
+                if time.monotonic() < source_deadline:
+                    continue
                 break
             for future in done:
                 source = future_sources.pop(future)
