@@ -38,7 +38,7 @@ and its versioned schema, so old CLIs retain access to state.sqlite. Reuse
 BalanceReport rather than invent a parallel input model; explicitly project its
 fields instead of serializing messages or response metadata. A single read
 result keeps the error flag and both datasets consistent, rather than mutable
-last-error state or independent reads. Use SQL UPSERT and WAL with a 100 ms (Windows 1 s)
+last-error state or independent reads. Use SQL UPSERT and WAL with a 1 s
 busy timeout, not a process-local lock or retries that delay searches. Each
 operation owns/closes its connection. Failed writes are discarded and logged
 at debug with no payload or exception text. Existing files are checked before
@@ -69,7 +69,7 @@ USAGE_RETENTION_DAYS = 30
 USAGE_SCHEMA_VERSION = 1
 USAGE_FILE_NAME = "usage.sqlite"
 USAGE_FILE_MODE = 0o600
-BUSY_TIMEOUT_SECONDS = 1.0 if os.name == "nt" else 0.1
+BUSY_TIMEOUT_SECONDS = 1.0
 
 _HISTORY_COLUMNS = 'provider, key_fingerprint, scope, unit, remaining, "limit", used, resets_at, period, fetched_at'
 _DAILY_COLUMNS = "day, provider, purpose, calls, failures"
