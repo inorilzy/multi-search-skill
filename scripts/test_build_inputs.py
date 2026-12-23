@@ -280,12 +280,16 @@ class ReleaseWiring(unittest.TestCase):
                          "build_cli_release.py does not accept --xkit-source")
         self.assertNotIn("XKIT_SOURCE", text,
                          "xkit-py is installed via cli-bundle-requirements.txt, not a source checkout")
-        self.assertIn("lock.targets.windows.python", text,
-                      "the lock is per-target; lock.python.url no longer exists")
-        self.assertIn("$python.url", text)
-        self.assertIn("$python.archive", text)
         self.assertNotIn("lock.python.", text)
-        # The signing contract must not be weakened while fixing the xkit/lock regressions.
+        # release.yml delegates locked CPython and hashed xkit preparation to the shared helper.
+        self.assertIn("scripts/prepare_desktop_release.py --phase inputs", text)
+        self.assertIn("scripts/prepare_desktop_release.py --phase bundle --require-signing", text)
+        self.assertIn("dist/windows-bundle.conf.json", text)
+        helper = (Path(__file__).resolve().parent / "prepare_desktop_release.py").read_text(encoding="utf-8")
+        self.assertIn("lock_target(load_lock(", helper)
+        self.assertIn("scripts/cli-bundle-requirements.txt", helper)
+        self.assertIn("--require-hashes", helper)
+        # The signing contract must not be weakened while unifying the release path.
         self.assertIn("--require-signing", text)
         self.assertIn("WINDOWS_SIGN_REQUIRED", text)
 

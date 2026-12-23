@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: desktop-release-${{ github.ref }}
@@ -18,20 +18,21 @@ env:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - name: Validate tag and create draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          python3 - <<'PY'
-          import os, re, tomllib
-          from pathlib import Path
-          version = tomllib.loads(Path('pyproject.toml').read_text())['project']['version']
-          tag = os.environ['RELEASE_TAG']
-          if not re.fullmatch(r'v\d+\.\d+\.\d+', tag) or tag != f'v{version}':
-              raise SystemExit('Run this workflow on the matching version tag')
-          PY
+          python scripts/prepare_desktop_release.py --phase validate
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true || {
               echo "Refusing to replace assets of an already published release" >&2
@@ -46,6 +47,8 @@ jobs:
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -57,11 +60,11 @@ jobs:
           - target: linux
             os: ubuntu-22.04
     env:
-      WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
-      WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
-      WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
+      RELEASE_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -77,23 +80,44 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf libfuse2
       - name: Prepare pinned Rust toolchain
-        run: rustup show active-toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
       - name: Install Python wheel builder
         run: python -m pip install build
       - name: Verify macOS runner architecture
         if: matrix.target == 'macos'
         run: test "$(uname -m)" = arm64
+      - name: Prepare locked inputs and warm offline uv cache
+        run: python scripts/prepare_desktop_release.py --phase inputs
       - name: Locate Windows signing tools when configured
+        id: windows-signing
         if: matrix.target == 'windows'
         shell: pwsh
+        env:
+          WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
         run: |
-          if ($env:WINDOWS_SIGN_CERT_BASE64) {
+          if ($env:WINDOWS_SIGN_CERT_BASE64 -and $env:WINDOWS_SIGN_CERT_BASE64.Trim()) {
             $tool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
             if (-not $tool) { throw 'Windows SDK signtool is required for the configured certificate' }
             $tool.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            "configured=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          } else {
+            "configured=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           }
-      - name: Build and verify bundled CLI
-        run: python scripts/prepare_desktop_release.py --target ${{ matrix.target }}
+      - name: Build, verify and sign bundled CLI (Windows)
+        if: matrix.target == 'windows'
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
+        run: |
+          python scripts/prepare_desktop_release.py --phase bundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and verify bundled CLI (macOS and Linux)
+        if: matrix.target != 'windows'
+        run: python scripts/prepare_desktop_release.py --phase bundle
       - name: Verify Linux managed installation
         if: matrix.target == 'linux'
         run: |
@@ -109,6 +133,10 @@ jobs:
         if: matrix.target == 'windows'
         working-directory: desktop
         shell: pwsh
+        env:
+          WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
         run: |
           npm run tauri -- build --config ../dist/windows-bundle.conf.json --bundles nsis -- --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -130,18 +158,55 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: npm run tauri -- build --bundles deb,appimage -- --locked
-      - name: Upload packages and checksums to draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TARGET: ${{ matrix.target }}
-        run: python scripts/upload_desktop_release.py
+      - name: Stage signed Windows installer, checksums and signature report
+        if: matrix.target == 'windows' && steps.windows-signing.outputs.configured == 'true'
+        shell: pwsh
+        run: |
+          python scripts/prepare_desktop_release.py --phase package-artifacts --require-signature
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Stage Windows installer, checksums and signature status
+        if: matrix.target == 'windows' && steps.windows-signing.outputs.configured != 'true'
+        shell: pwsh
+        run: |
+          python scripts/prepare_desktop_release.py --phase package-artifacts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Stage macOS and Linux installers and checksums
+        if: matrix.target != 'windows'
+        run: python scripts/prepare_desktop_release.py --phase package-artifacts
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-release-${{ matrix.target }}
+          path: dist/release-assets/${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 30
 
   publish:
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Publish the completed release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-release-macos
+          path: dist/release-assets/macos
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-release-windows
+          path: dist/release-assets/windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-release-linux
+          path: dist/release-assets/linux
+      - name: Verify artifacts and publish the completed release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "$RELEASE_TAG" --draft=false
+        run: python scripts/prepare_desktop_release.py --phase publish
