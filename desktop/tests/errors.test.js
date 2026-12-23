@@ -231,8 +231,8 @@ test('search results render as a readable list, keep raw JSON collapsed and neve
       status: 'partial',
       payload: {
         results: [
-          { title: '<img src=x onerror=attack()>', url: 'https://example.invalid/a', snippet: '摘要 <b>不加粗</b>', source: 'brave' },
-          { title: 'no link', url: 'javascript:alert(1)', snippet: 'plain', source: 'exa' },
+          { title: '<img src=x onerror=attack()>', url: 'https://example.invalid/a', content: '摘要 <b>不加粗</b>', source: 'brave' },
+          { title: 'no link', url: 'javascript:alert(1)', content: 'plain', source: 'exa' },
         ],
         errors: [{ source: 'hackernews', error: 'unavailable [REDACTED]' }],
       },
@@ -249,6 +249,8 @@ test('search results render as a readable list, keep raw JSON collapsed and neve
   assert.equal(items[0].querySelector('strong').textContent, '<img src=x onerror=attack()>');
   assert.equal(results.querySelector('img'), null);
   assert.equal(results.querySelector('b'), null);
+  assert.equal(items[0].querySelector('p').textContent, '摘要 <b>不加粗</b>');
+  assert.equal(items[1].querySelector('p').textContent, 'plain');
   assert.equal(items[0].querySelector('a').getAttribute('href'), 'https://example.invalid/a');
   assert.equal(items[1].querySelector('a'), null, 'non-http links are shown as text only');
   assert.match(results.querySelector('.search-error-list').textContent, /hackernews：unavailable \[REDACTED\]/);
