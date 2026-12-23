@@ -125,6 +125,54 @@ class RouteTimeoutBehaviorTests(unittest.TestCase):
                 )
                 self.assertEqual(plan.timeout, seconds)
 
+    def test_route_global_and_request_timeout_60_61_90_91_boundaries(self):
+        for seconds in (60, 61, 90):
+            with self.subTest(scope="route", seconds=seconds):
+                self.assertEqual(
+                    resolve_search_plan(SearchPlanRequest(query="q"), route_config(seconds)).timeout,
+                    seconds,
+                )
+            with self.subTest(scope="global", seconds=seconds):
+                self.assertEqual(
+                    resolve_search_plan(SearchPlanRequest(query="q"), {"timeout": seconds}).timeout,
+                    seconds,
+                )
+            with self.subTest(scope="request", seconds=seconds):
+                self.assertEqual(
+                    resolve_search_plan(SearchPlanRequest(query="q", timeout=seconds), {}).timeout,
+                    seconds,
+                )
+        for bad in (0, 91):
+            with self.subTest(scope="route_reject", seconds=bad), self.assertRaises(config.ConfigError):
+                resolve_search_plan(SearchPlanRequest(query="q"), route_config(bad))
+        with self.subTest(scope="global_reject", seconds=91), self.assertRaises(config.ConfigError):
+            resolve_search_plan(SearchPlanRequest(query="q"), {"timeout": 91})
+        with self.subTest(scope="request_reject", seconds=91), self.assertRaises(config.ConfigError):
+            resolve_search_plan(SearchPlanRequest(query="q", timeout=91), {})
+
+    def test_route_timeout_range_is_distinct_from_backend_and_rerank_caps(self):
+        # Route/global timeout allows 1-90s, whereas per-backend scrape timeout
+        # and rerank timeout both stay capped at 1-60s.
+        self.assertEqual((resolve.TIMEOUT_MIN, resolve.TIMEOUT_MAX), (1, 90))
+        self.assertEqual(
+            (config.SCRAPE_BACKEND_TIMEOUT_MIN, config.SCRAPE_BACKEND_TIMEOUT_MAX),
+            (1, 60),
+        )
+        self.assertEqual(rerank.RERANK_TIMEOUT_RANGE, (1, 60))
+
+        self.assertEqual(config.resolve_backend_timeout({"scrape_backend_timeout": 60}), 60)
+        for bad in (0, 61, 90, 91):
+            with self.subTest(field="scrape_backend_timeout", seconds=bad), self.assertRaises(config.ConfigError):
+                config.resolve_backend_timeout({"scrape_backend_timeout": bad})
+
+        for valid in (1, 60):
+            with self.subTest(field="ranking.rerank_timeout", seconds=valid):
+                policy = RerankPolicy.from_config({"ranking": {**ON, "rerank_timeout": valid}})
+                self.assertEqual(policy.rerank_timeout, valid)
+        for bad in (0, 61, 90, 91):
+            with self.subTest(field="ranking.rerank_timeout", seconds=bad), self.assertRaises(config.ConfigError):
+                RerankPolicy.from_config({"ranking": {**ON, "rerank_timeout": bad}})
+
     def test_91_second_route_and_global_timeouts_are_rejected(self):
         with self.assertRaises(config.ConfigError):
             resolve_search_plan(SearchPlanRequest(query="q"), route_config(91))

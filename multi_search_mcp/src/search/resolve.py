@@ -154,7 +154,6 @@ def resolve_search_plan(request: SearchPlanRequest, config: dict) -> ResolvedSea
         request.timeout, config, route_definition.timeout, meta["timeout"]
     )
     scrape_timeout = resolve_nonnegative(request.scrape_timeout, config, "scrape_timeout", 60)
-    scrape_timeout = resolve_nonnegative(request.scrape_timeout, config, "scrape_timeout", 60)
     # Reject a bad per-backend cap or per-site result cap before any provider is called.
     resolve_backend_timeout(config)
     max_per_site = resolve_max_results_per_site(config)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 
 from .scrape.fetch import run_fetch_source
 from .scrape.stage import run_ranked_fetch_stage
