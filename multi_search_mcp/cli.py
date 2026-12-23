@@ -486,7 +486,21 @@ def main(
                 error_type = ERROR_KIND_RATE_LIMIT
             else:
                 error_type = "invalid_request" if isinstance(exc, ValueError) else "runtime_error"
-            _write_payload({"error": message, "error_type": error_type}, args.format, stdout)
+            if _is_streaming_login(args) or args.format == "jsonl":
+                _emit_streaming_login_error(
+                    stdout,
+                    args.format,
+                    message or type(exc).__name__,
+                    error_kind=(
+                        ERROR_KIND_RATE_LIMIT
+                        if error_type == ERROR_KIND_RATE_LIMIT
+                        else "error"
+                        if isinstance(exc, ValueError)
+                        else "internal"
+                    ),
+                )
+            else:
+                _write_payload({"error": message, "error_type": error_type}, args.format, stdout)
         stderr.write(f"error: {message}\n")
         return 1
     finally:
@@ -701,6 +715,27 @@ def _login_event_emitter(stream: TextIO, output_format: str):
         stream.flush()
 
     return emit
+
+
+def _is_streaming_login(args: argparse.Namespace) -> bool:
+    return (
+        getattr(args, "command", None) == "login"
+        and getattr(args, "method", None) in {"oauth", "chrome"}
+    )
+
+
+def _emit_streaming_login_error(
+    stream: TextIO,
+    output_format: str | None,
+    message: str,
+    *,
+    error_kind: str = "internal",
+) -> None:
+    _login_event_emitter(stream, output_format or "text")({
+        "event": "error",
+        "error_kind": error_kind,
+        "message": message,
+    })
 
 
 def _handle_login(args: argparse.Namespace, *, stdout: TextIO | None = None) -> dict[str, Any]:

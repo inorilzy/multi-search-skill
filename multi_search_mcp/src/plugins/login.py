@@ -239,10 +239,27 @@ def login(
             raise LoginError(f"provider {plugin.id} 尚未支持 Chrome 会话登录")
         if output_format not in {None, "text", "jsonl"}:
             raise LoginError("chrome 登录只支持 --format jsonl 或 text")
-        from .chrome_login import login as chrome_login
-        return chrome_login(plugin.id, entry, timeout=timeout, stdin=stream, emit=emit)
+        emitter = emit or (lambda event: None)
+        try:
+            from .chrome_login import login as chrome_login
+            return chrome_login(plugin.id, entry, timeout=timeout, stdin=stream, emit=emitter)
+        except (oauth_store.OAuthStoreError, KeysError) as exc:
+            emitter({"event": "error", "error_kind": "error", "message": scrub_secrets(str(exc))})
+            return {"ok": False, "exit_code": 1}
+        except KeyboardInterrupt:
+            emitter({"event": "error", "error_kind": "cancelled", "message": "登录已取消。"})
+            return {"ok": False, "exit_code": 1}
+        except Exception as exc:  # noqa: BLE001 - keep the jsonl stream to event objects
+            emitter({
+                "event": "error",
+                "error_kind": "internal",
+                "message": scrub_secrets(str(exc) or type(exc).__name__),
+            })
+            return {"ok": False, "exit_code": 1}
     if method != "api":
         raise LoginError(f"unsupported login method: {method}")
+    if output_format not in {None, "json", "human", "markdown", "text"}:
+        raise LoginError(f"api login does not support --format {output_format}")
     entry = _resolve_api_credential(plugin, credential)
     if account_id is not None:
         try:
