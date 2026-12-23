@@ -243,16 +243,16 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     if (rec.entry.keyed) {
       const fileCount = Number.isInteger(view.file_key_count) && view.file_key_count >= 0 ? view.file_key_count : view.store?.state === 'absent' ? 0 : null;
       const envCount = view.effective_source === 'env' || Boolean(view.env_var) ? 1 : 0;
-      rec.keyCount.textContent = fileCount === null ? 'Key 数未知' : `${fileCount + envCount} 个 Key`;
+      rec.keyCount.textContent = view.effective_source === 'file' && view.usable === false ? '无可用 Key' : fileCount === null ? 'Key 数未知' : `${fileCount + envCount} 个 Key`;
       renderCache(rec);
     } else {
       rec.keyCount.textContent = '';
     }
     if (rec.oauth?.credential === rec.entry.source) {
       const configured = ['env', 'file'].includes(view.effective_source);
-      rec.login.textContent = configured ? '浏览器登录：凭据已配置' : view.effective_source === 'none' && view.store?.state === 'absent' ? '浏览器登录：未登录' : '浏览器登录：状态未知';
+      rec.login.textContent = configured && view.usable === false ? '浏览器登录：凭据不可用' : configured ? '浏览器登录：凭据已配置' : view.effective_source === 'none' && view.store?.state === 'absent' ? '浏览器登录：未登录' : '浏览器登录：状态未知';
     }
-    const provenance = JSON.stringify([view.effective_source, view.store?.state, view.store?.saved_at]);
+    const provenance = JSON.stringify([view.effective_source, view.usable, view.store?.state, view.store?.saved_at]);
     if (rec.provenance && rec.provenance !== provenance) updateTest(rec, IDLE);
     rec.provenance = provenance;
     // Core's effective_source is the truth for how the CLI authenticates: env wins over the
@@ -266,6 +266,12 @@ export async function mountSources(root, api, { signal, number = '04', usageRefr
     if (view.effective_source !== 'env' && view.store?.state === 'unavailable') return setRow(rec, 'error', 'Key 文件无法读取');
     // An optional key only raises the quota: without one the source still works anonymously.
     if (view.effective_source === 'none') return rec.entry.keyOptional ? setRow(rec, 'keyless', '匿名可用（Key 可选）') : setRow(rec, 'absent', '未配置');
+    // The source is known but holds no valid key: name the source, never report it as configured.
+    if (view.usable === false) {
+      setRow(rec, 'error', view.effective_source === 'env' ? '环境变量中的 Key 无效' : 'Key 文件中没有可用 Key');
+      rec.summaryText.textContent = '已有凭据，但没有可用 Key';
+      return;
+    }
     const labels = { env: '环境变量生效', file: 'Key 文件生效' };
     setRow(rec, 'configured', labels[view.effective_source] || '状态未知');
   }

@@ -17,6 +17,36 @@ const providerOf = name => CHANNEL_PROVIDER[name] || name;
 // 旧版本按服务商记下的站点记忆行（拆分通道之前），仍按服务商显示。
 const LEGACY_LABELS = { jina: 'Jina Reader（旧记录）', firecrawl: 'Firecrawl（旧记录）' };
 
+// Core's effective_source says where the key comes from, `usable` whether that source holds a
+// valid key (absent in older payloads, which keep the source-only answer). `env` is Core's highest
+// priority, so a set variable counts as usable even when the store is empty, unsupported
+// or unreadable. Payloads without the field keep the legacy local answer. An unavailable
+// source stays unavailable (fail-closed), and a source this page does not recognize stays
+// unconfirmed instead of being reported as configured.
+export function credentialStateOf(view) {
+  switch (view.effective_source) {
+    // Configured: Core's environment variable, the credential store entry, the legacy
+    // file, or the local-only `sqlite` answer.
+    case 'env':
+    case 'credential_store':
+    case 'file':
+    case 'sqlite':
+      return view.usable === false ? 'unusable' : 'present';
+    // Core found no key from any source.
+    case 'none':
+      return 'absent';
+    // Core selected a source that cannot be used. An existing store entry does not make it usable.
+    case 'unavailable':
+      return 'unreadable';
+    case undefined:
+    case null:
+    case '':
+      return view.store.state;
+    default:
+      return 'unknown';
+  }
+}
+
 /**
  * @param {any} root
  * @param {any} api
@@ -97,6 +127,7 @@ export async function mountScrape(root, api, { number = '06', setLeaveGuard } = 
     }
     const state = credentialStates.get(providerOf(name));
     if (state === 'present') return { kind: 'ready', text: 'Key 已配置' };
+    if (state === 'unusable') return { kind: 'warning', text: 'Key 无效' };
     if (state === 'absent' || state === 'unreadable') return { kind: 'warning', text: '待配置 Key' };
     return { kind: 'unknown', text: '状态待确认' };
   }
@@ -282,35 +313,6 @@ export async function mountScrape(root, api, { number = '06', setLeaveGuard } = 
     validateChain();
   }
 
-  // Core's effective_source decides whether a key authenticates: `env` is Core's highest
-  // priority, so a set variable counts as usable even when the store is empty, unsupported
-  // or unreadable. Payloads without the field keep the legacy local answer. An unavailable
-  // source stays unavailable (fail-closed), and a source this page does not recognize stays
-  // unconfirmed instead of being reported as configured.
-  function credentialStateOf(view) {
-    switch (view.effective_source) {
-      // Configured: Core's environment variable, the credential store entry, the legacy
-      // file, or the local-only `sqlite` answer.
-      case 'env':
-      case 'credential_store':
-      case 'file':
-      case 'sqlite':
-        return 'present';
-      // Core found no key from any source.
-      case 'none':
-        return 'absent';
-      // Core selected a source that cannot be used. An existing store entry does not make it usable.
-      case 'unavailable':
-        return 'unreadable';
-      case undefined:
-      case null:
-      case '':
-        return view.store.state;
-      default:
-        return 'unknown';
-    }
-  }
-
   async function readCredentialStates() {
     const providers = [...new Set(REQUIRED_KEY_BACKENDS.map(providerOf))];
     return new Map(await Promise.all(providers.map(async name => {
@@ -326,11 +328,11 @@ export async function mountScrape(root, api, { number = '06', setLeaveGuard } = 
   function chainAvailability(names) {
     const required = names.filter(name => REQUIRED_KEY_BACKENDS.includes(name));
     const stateOf = name => credentialStates.get(providerOf(name));
-    const missing = required.filter(name => ['absent', 'unreadable'].includes(stateOf(name)));
-    const unknown = required.filter(name => !['present', 'absent', 'unreadable'].includes(stateOf(name)));
+    const missing = required.filter(name => ['absent', 'unreadable', 'unusable'].includes(stateOf(name)));
+    const unknown = required.filter(name => !['present', 'absent', 'unreadable', 'unusable'].includes(stateOf(name)));
     const blocked = names.length > 0 && missing.length === names.length;
     let warning = missing.length
-      ? `${missing.map(labelOf).join('、')} 缺少可用 Key（未配置或无法解密）。${blocked ? '整条链无法运行，不能保存；请在数据源配置 Key，或加入匿名通道「Jina Reader（匿名）」或「Firecrawl（匿名）」。' : '这些后端将无法抓取，请配置 Key 或使用链中其他后端。'}`
+      ? `${missing.map(labelOf).join('、')} 缺少可用 Key（未配置或已保存的条目无效）。${blocked ? '整条链无法运行，不能保存；请在数据源配置 Key，或加入匿名通道「Jina Reader（匿名）」或「Firecrawl（匿名）」。' : '这些后端将无法抓取，请配置 Key 或使用链中其他后端。'}`
       : '';
     if (unknown.length) warning += `${unknown.map(labelOf).join('、')} 的凭据状态暂时无法确认，请刷新重试；这不代表永久配置错误。`;
     return { blocked, warning };

@@ -61,6 +61,34 @@ fn is_empty_entry(value: &Value) -> bool {
         _ => false,
     }
 }
+/// Python truthiness, which `normalize_jina_config` applies to `exhausted`.
+fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+/// Whether the entry gives the CLI at least one real key. Like the Python key pools, invalid list
+/// items are skipped and Jina entries marked `exhausted` do not count. Python would also stringify
+/// a number or an object of another provider and send it; that is never a real key.
+fn has_usable_key(provider: &str, value: &Value) -> bool {
+    let usable = |item: &Value| match item {
+        Value::String(s) => validate_key(s).is_ok(),
+        Value::Object(map) if provider == "jina" => {
+            map.get("key").and_then(Value::as_str).is_some_and(|s| validate_key(s).is_ok())
+                && !map.get("exhausted").is_some_and(is_truthy)
+        }
+        _ => false,
+    };
+    match value {
+        Value::Array(items) => items.iter().any(usable),
+        other => usable(other),
+    }
+}
 /// The provider's stored value, `None` when it has no key, `Unreadable` for an unusable shape.
 fn decode(provider: &str, value: Option<&Value>) -> Result<Option<Value>, CredentialError> {
     match value {
@@ -94,8 +122,24 @@ pub(crate) fn load(
 ) -> Result<Option<(Value, f64)>, CredentialError> {
     let path = crate::keys_file::prepare(variables)?;
     let map = crate::keys_file::read(&path)?;
-    let Some(value) = decode(provider, map.get(provider))? else { return Ok(None) };
-    let saved_at = std::fs::metadata(&path)
+    decode_at(&path, provider, map.get(provider))
+}
+/// The status of the provider's entry plus whether it holds a usable key, from one read of the
+/// file. `None` when there is no entry to judge.
+pub(crate) fn inspect(variables: &BTreeMap<String, String>, provider: &str) -> (CredentialStatus, Option<bool>) {
+    let read = crate::keys_file::prepare(variables)
+        .and_then(|path| crate::keys_file::read(&path).map(|map| (path, map)));
+    match read {
+        Ok((path, map)) => {
+            let entry = map.get(provider);
+            (status_of(decode_at(&path, provider, entry)), entry.map(|value| has_usable_key(provider, value)))
+        }
+        Err(message) => (status_of(Err(message.into())), None),
+    }
+}
+fn decode_at(path: &std::path::Path, provider: &str, value: Option<&Value>) -> Result<Option<(Value, f64)>, CredentialError> {
+    let Some(value) = decode(provider, value)? else { return Ok(None) };
+    let saved_at = std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
