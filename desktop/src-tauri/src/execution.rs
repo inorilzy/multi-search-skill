@@ -30,20 +30,25 @@ pub(crate) fn is_allowed_source(name: &str) -> bool {
     provider::is_allowed_source(name)
 }
 
-/// Keys the CLI's body-fetch stage may use for any search (Jina reader plus the scrape backends).
+/// Credentials the CLI's body-fetch stage may use when body fetching is enabled: generic scrape
+/// backends plus platform scrapers (any non-Twitter source can return an X/Twitter URL that
+/// dispatches to the Twitter platform scraper in `scrape_url_smart`).
 const FETCH_CREDENTIALS: &[&str] = &[
     "JINA_API_KEY", "JINA_KEY", "EXA_API_KEY", "FIRECRAWL_API_KEY", "TAVILY_API_KEY",
+    "TWITTER_COOKIES_PATH",
 ];
 
 /// Credential variable names one search may receive: the selected sources' own keys (or the
-/// route's sources from the current settings when none are selected) plus the fetch-stage keys.
-/// Model reranking also needs its key. Every other key stays out of the child environment.
+/// route's sources from the current settings when none are selected), fetch-stage credentials
+/// only when body fetching is enabled, and the model-reranking key only when enabled. Every other
+/// key stays out of the child environment.
 /// Route members come from the settings view (not the compiled catalog's routes) so custom routes
 /// and built-in routes whose sources were edited pass the keys of the sources the CLI will run.
 pub(crate) fn search_credentials(
     settings: &crate::settings::SettingsView,
     route: &str,
     sources: &[String],
+    body_fetch_enabled: bool,
 ) -> Vec<String> {
     let catalog = crate::source_catalog::catalog();
     let selected: Vec<String> = if sources.is_empty() {
@@ -59,11 +64,12 @@ pub(crate) fn search_credentials(
             .map(|entry| entry.name.clone())
             .collect()
     };
-    let mut names: Vec<String> = FETCH_CREDENTIALS.iter().map(|name| (*name).to_string()).collect();
+    let mut names: Vec<String> = if body_fetch_enabled {
+        FETCH_CREDENTIALS.iter().map(|name| (*name).to_string()).collect()
+    } else {
+        Vec::new()
+    };
     for source in selected {
-        if source == "twitter" {
-            names.push("TWITTER_COOKIES_PATH".into());
-        }
         if let Some(entry) = catalog.source(&source) {
             names.extend(entry.env.iter().cloned());
         }
@@ -452,7 +458,10 @@ impl ExecutionManager<'_> {
         {
             return Err("已有测试搜索正在运行".into());
         }
-        let credentials = search_credentials(&settings, &options.route, &options.sources);
+        let budget = search_timeout_budget(options.timeout, self.environment);
+        let body_fetch_enabled = budget.fetch_secs > 0;
+        let credentials =
+            search_credentials(&settings, &options.route, &options.sources, body_fetch_enabled);
         let credential_names: Vec<&str> = credentials.iter().map(String::as_str).collect();
         let id = self
             .next_id
@@ -474,8 +483,7 @@ impl ExecutionManager<'_> {
         }
         args.push("--".into());
         args.push(options.query);
-        let execution_timeout = timeout_override
-            .unwrap_or_else(|| search_timeout_budget(options.timeout, self.environment).duration());
+        let execution_timeout = timeout_override.unwrap_or_else(|| budget.duration());
         let process = OwnedProcess::spawn(&cli, &args, &self.environment, &credential_names)
             .map_err(|_| "无法启动 CLI")?;
         let execution = Arc::new(Mutex::new(Execution {

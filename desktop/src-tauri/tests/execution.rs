@@ -1,5 +1,6 @@
 mod common;
 mod m08_search_timeout;
+mod m10_credentials;
 use multi_search_desktop::{DesktopManager, SearchOptions};
 use std::{
     path::PathBuf,

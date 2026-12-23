@@ -125,6 +125,7 @@ pub(crate) const ENV_SECRET_MARKERS: &[&str] = &[
     "PRIVATE_KEY",
     "ACCESS_KEY",
     "CREDENTIAL",
+    "COOKIE",
     "JINA_KEY",
     "SERPAPI_KEY",
 ];

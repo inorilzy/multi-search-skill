@@ -132,6 +132,60 @@ fn interpret(output: &crate::process::Output) -> Result<BalanceView, String> {
     interpret_parts(output.timed_out, output.code, output.truncated, &output.stdout)
 }
 
+/// Process-override session cookie variable for a plugin's declared `web` + `balance_only`
+/// auth method (`multi_search_mcp/src/plugins/oauth_store.py`).
+fn dashboard_session_env(
+    plugin_id: &str,
+    method: &crate::source_catalog::AuthMethod,
+) -> Option<&'static str> {
+    if method.method_type != "web" || method.purpose != "balance_only" {
+        return None;
+    }
+    match (plugin_id, method.credential.as_str()) {
+        ("brave", "brave_dashboard") => Some("BRAVE_DASHBOARD_COOKIE"),
+        ("exa", "exa_admin") => Some("EXA_DASHBOARD_COOKIE"),
+        _ => None,
+    }
+}
+
+/// Minimal credential variable names a `balance` or `usage` CLI invocation needs for `provider`
+/// (or all catalog plugins when `provider` is `None`). Dashboard cookies are forwarded only when
+/// the scoped plugin declares a web balance-only method.
+pub(crate) fn credentials_for(
+    provider: Option<&str>,
+    include_non_balance_keys: bool,
+) -> Vec<String> {
+    let catalog = crate::source_catalog::catalog();
+    let plugins: Vec<&crate::source_catalog::Plugin> = match provider {
+        Some(id) => catalog.plugin(id).into_iter().collect(),
+        None => catalog.plugins.iter().collect(),
+    };
+    let mut names = Vec::new();
+    for plugin in plugins {
+        if !plugin.balance_supported && !include_non_balance_keys {
+            continue;
+        }
+        if let Some(key_provider) = plugin.key_provider.as_deref() {
+            if let Some(vars) = catalog.env.providers.get(key_provider) {
+                names.extend(vars.iter().cloned());
+            }
+        }
+        for method in &plugin.auth_methods {
+            if let Some(vars) = catalog.env.providers.get(&method.credential) {
+                names.extend(vars.iter().cloned());
+            }
+            if plugin.balance_supported {
+                if let Some(env_name) = dashboard_session_env(&plugin.id, method) {
+                    names.push(env_name.into());
+                }
+            }
+        }
+    }
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 /// Run the managed CLI with the same credential-variable allowlist other sensitive commands use,
 /// so a provider key supplied through the environment still reaches Core without entering argv.
 pub(crate) fn view(
@@ -152,13 +206,7 @@ pub(crate) fn view_with_timeout(
 ) -> Result<BalanceView, String> {
     // The whitelist check comes first: an invalid name must never become a CLI argument.
     let provider = validate_provider(provider)?;
-    let names: Vec<String> = crate::source_catalog::catalog()
-        .env
-        .providers
-        .values()
-        .flatten()
-        .cloned()
-        .collect();
+    let names = credentials_for(provider.as_deref(), false);
     let credentials: Vec<&str> = names.iter().map(String::as_str).collect();
     let output = crate::process::bounded_with(
         cli,
