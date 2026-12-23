@@ -25,12 +25,20 @@ pub(crate) const MIGRATIONS: &[&str] = &[
      CREATE TABLE settings(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);",
 ];
 /// The user home the desktop derives `~/.multi-search` paths from.
+/// Priority matches Python `support/home.py`: non-empty `USERPROFILE`, then
+/// non-empty `HOME`, then non-empty `HOMEDRIVE` + `HOMEPATH`.
 pub(crate) fn home_directory(variables: &BTreeMap<String, String>) -> Option<PathBuf> {
     variables
         .get("USERPROFILE")
         .filter(|v| !v.is_empty())
         .or_else(|| variables.get("HOME").filter(|v| !v.is_empty()))
         .map(PathBuf::from)
+        .or_else(|| match (variables.get("HOMEDRIVE"), variables.get("HOMEPATH")) {
+            (Some(drive), Some(tail)) if !drive.is_empty() && !tail.is_empty() => {
+                Some(PathBuf::from(format!("{drive}{tail}")))
+            }
+            _ => None,
+        })
 }
 pub(crate) fn path(variables: &BTreeMap<String, String>) -> Option<PathBuf> {
     if let Some(value) = variables.get(DB_ENV).filter(|v| !v.is_empty()) {

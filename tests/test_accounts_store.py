@@ -26,9 +26,12 @@ class AccountsStoreTests(unittest.TestCase):
         self.home = Path(temporary.name)
         self.path = self.home / ".multi-search" / "keys.json"
         self.oauth_path = self.path.with_name("oauth.json")
-        patcher = mock.patch("pathlib.Path.home", return_value=self.home)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (
+            mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}),
+            mock.patch("pathlib.Path.home", return_value=self.home),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def write_keys(self, data):
         self.path.parent.mkdir(parents=True, exist_ok=True)

@@ -29,9 +29,12 @@ class MarkExhaustedCLITests(unittest.TestCase):
         self.keys_file = self.home / ".multi-search" / "keys.json"
         self.keys_file.parent.mkdir(parents=True, exist_ok=True)
         self.env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
-        patcher = mock.patch("pathlib.Path.home", return_value=self.home)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (
+            mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}),
+            mock.patch("pathlib.Path.home", return_value=self.home),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def write_keys(self, data: dict) -> str:
         text = json.dumps(data, indent=2)

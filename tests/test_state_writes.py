@@ -212,7 +212,9 @@ class KeysFileWriteTests(unittest.TestCase):
         (home / ".multi-search").mkdir(parents=True)
         keys_file = home / ".multi-search" / "keys.json"
         keys_file.write_text(json.dumps({"jina": [{"key": "j1"}, {"key": "j2"}]}), encoding="utf-8")
-        with mock.patch("pathlib.Path.home", return_value=home):
+        with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}), mock.patch(
+            "pathlib.Path.home", return_value=home
+        ):
             self.assertTrue(_mark_config_exhausted("j2"))
         self.assertEqual(
             json.loads(keys_file.read_text(encoding="utf-8")),
@@ -227,7 +229,9 @@ class KeysFileWriteTests(unittest.TestCase):
         keys_file = home / ".multi-search" / "keys.json"
         original = json.dumps({"jina": [{"key": "j1"}]})
         keys_file.write_text(original, encoding="utf-8")
-        with mock.patch("pathlib.Path.home", return_value=home), mock.patch(
+        with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}), mock.patch(
+            "pathlib.Path.home", return_value=home
+        ), mock.patch(
             "multi_search_mcp.src.state.keys.os.replace", side_effect=OSError("read-only")
         ):
             self.assertFalse(_mark_config_exhausted("j1"))
@@ -264,7 +268,9 @@ class KeysFilePermissionTests(unittest.TestCase):
         self.path.write_text('{"tavily": "k"}', encoding="utf-8")
         os.chmod(self.path, 0o644)
         store = StateStore(self.home / "state.sqlite")
-        with mock.patch("pathlib.Path.home", return_value=self.home), mock.patch("multi_search_mcp.src.diagnostics.StateStore", return_value=store
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}), mock.patch(
+            "pathlib.Path.home", return_value=self.home
+        ), mock.patch("multi_search_mcp.src.diagnostics.StateStore", return_value=store
         ), mock.patch("multi_search_mcp.src.state.runtime.load_keys", return_value={"tavily": "k"}):
             data = service.doctor_data(include_keys=False)
         self.assertEqual(len(data["keys_file_warnings"]), 1)

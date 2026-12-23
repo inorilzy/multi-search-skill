@@ -12,15 +12,18 @@ import json
 import os
 import tempfile
 import time
+from collections.abc import Mapping
 from pathlib import Path
+
+from ..support.home import app_data_dir
 
 # A server-requested wait longer than this is clamped.
 MAX_BACKOFF_SECONDS = 24 * 3600
 
 
-def backoff_path() -> Path:
-    # Resolved per call (not at import) so an isolated HOME is always honoured.
-    return Path.home() / ".multi-search" / "provider-backoff.json"
+def backoff_path(environ: Mapping[str, str] | None = None) -> Path:
+    # Resolved per call (not at import) so an isolated USERPROFILE/HOME is always honoured.
+    return app_data_dir(environ) / "provider-backoff.json"
 
 
 def _load(path: Path) -> dict[str, float]:

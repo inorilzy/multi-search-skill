@@ -39,9 +39,12 @@ class HomeFixture(unittest.TestCase):
         self.home = Path(self.temp.name)
         self.keys_file = self.home / ".multi-search" / "keys.json"
         self.legacy = self.home / ".search-keys.json"
-        patcher = mock.patch("pathlib.Path.home", return_value=self.home)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (
+            mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)}),
+            mock.patch("pathlib.Path.home", return_value=self.home),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def write_keys(self, data):
         self.keys_file.parent.mkdir(parents=True, exist_ok=True)
