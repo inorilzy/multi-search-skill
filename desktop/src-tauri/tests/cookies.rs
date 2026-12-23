@@ -1,6 +1,7 @@
 //! Cookie import in file mode against a disposable HOME and settings database only.
 use multi_search_desktop::{cookie, RuntimeEnvironment};
 use std::{collections::BTreeMap, path::PathBuf};
+mod m03;
 struct Sandbox(PathBuf);
 impl Sandbox {
     fn new() -> Self {

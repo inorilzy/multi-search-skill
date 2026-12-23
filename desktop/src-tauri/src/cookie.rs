@@ -5,7 +5,10 @@ use crate::RuntimeEnvironment;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::{collections::BTreeMap, io::Read, path::{Path, PathBuf}};
+use std::{collections::BTreeMap, fs, io::Read, path::{Path, PathBuf}, sync::Mutex};
+
+// Different database overrides can still share one managed file in this process.
+static COOKIE_WRITE: Mutex<()> = Mutex::new(());
 
 pub(crate) const FILE_NAME: &str = "twitter-cookies.json";
 const SETTINGS_KEY: &str = "twitter_cookies_path";
@@ -126,8 +129,8 @@ fn same_path(a: &str, b: &Path) -> bool {
 /// `settings::read_write_base` so existing user settings are preserved.
 fn set_configured(
     environment: &RuntimeEnvironment,
-    write_if_missing: bool,
-    change: impl FnOnce(&mut Map<String, Value>),
+    target: &Path,
+    contents: Option<&[u8]>,
 ) -> Result<Option<String>, String> {
     let db = crate::config_db::path(&environment.variables).ok_or("无法定位配置数据库")?;
     let mut connection = crate::config_db::open(&db)?;
@@ -135,8 +138,12 @@ fn set_configured(
     let record_exists = crate::config_db::settings_record_exists(&tx)?;
     let mut object = crate::settings::read_write_base(&tx, environment)?;
     let before = object.clone();
-    change(&mut object);
-    if (!record_exists && write_if_missing) || object != before {
+    if contents.is_some() {
+        object.insert(SETTINGS_KEY.into(), Value::String(target.to_string_lossy().into_owned()));
+    } else if configured(&object).is_some_and(|p| same_path(&p, target)) {
+        object.remove(SETTINGS_KEY);
+    }
+    if (!record_exists && contents.is_some()) || object != before {
         let body = serde_json::to_string(&object).map_err(|_| "保存 Cookie 设置失败")?;
         tx.execute(
             "INSERT INTO settings(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
@@ -144,7 +151,58 @@ fn set_configured(
         )
             .map_err(|_| "保存 Cookie 设置失败")?;
     }
-    tx.commit().map_err(|_| "保存 Cookie 设置失败")?;
+    // Keep an owner-only sibling, even if the original was created with a permissive umask.
+    let name = format!(".{FILE_NAME}.backup-{}", crate::secure_temp::token());
+    let backup = target.with_file_name(&name);
+    let existed = match fs::symlink_metadata(target) {
+        Ok(meta) if meta.is_file() && !crate::windows_util::is_link(&meta) => {
+            let mut source = fs::File::open(target).map_err(|_| "无法读取原 Cookie 文件")?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut copy = options.open(&backup).map_err(|_| "无法创建 Cookie 备份")?;
+            let saved = std::io::copy(&mut source, &mut copy).and_then(|_| copy.sync_all());
+            drop(copy);
+            if saved.is_err() {
+                fs::remove_file(&backup).map_err(|_| format!("原文件未改动，未能清理不完整备份 {name}"))?;
+                return Err("Cookie 备份失败，原文件未改动".into());
+            }
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        _ => return Err("无法安全访问受管 Cookie 文件".into()),
+    };
+    let changed = match contents {
+        Some(bytes) => crate::secure_temp::replace_private_file(target, bytes),
+        None if existed => fs::remove_file(target),
+        None => Ok(()),
+    };
+    if changed.is_err() {
+        if existed {
+            fs::remove_file(&backup).map_err(|_| format!("原文件未改动，未能清理备份 {name}"))?;
+        }
+        return Err("Cookie 文件操作失败，原设置未改动".into());
+    }
+    // Transaction::commit consumes the guard and rolls back on error. Keep the
+    // IMMEDIATE lock through compensation when SQLite leaves the transaction open.
+    if tx.execute_batch("COMMIT").is_err() {
+        if existed {
+            fs::rename(&backup, target).map_err(|_| {
+                let state = if contents.is_some() { "新文件已写入" } else { "原文件已删除" };
+                format!("Cookie 设置提交失败，{state}，恢复失败。请从 ~/.multi-search/{name} 恢复原文件")
+            })?;
+        } else if contents.is_some() {
+            fs::remove_file(target).map_err(|_| "Cookie 设置提交失败，未能移除新建的受管 Cookie 文件")?;
+        }
+        return Err("保存 Cookie 设置失败，受管文件已恢复原状".into());
+    }
+    if existed {
+        fs::remove_file(&backup).map_err(|_| format!("Cookie 文件和设置已更新，请手动清理备份 ~/.multi-search/{name}"))?;
+    }
     Ok(configured(&object))
 }
 
@@ -159,6 +217,7 @@ fn view(environment: &RuntimeEnvironment, configured_path: Option<String>) -> Co
 }
 
 pub fn status(environment: &RuntimeEnvironment) -> Result<CookieStatus, String> {
+    let _guard = COOKIE_WRITE.lock().map_err(|_| "Cookie 操作锁不可用")?;
     let configured_path = match crate::config_db::path(&environment.variables) {
         Some(db) if db.exists() => configured(&settings(&crate::config_db::open(&db)?)?),
         _ => None,
@@ -183,32 +242,20 @@ fn read_source(path: &Path) -> Result<Value, String> {
 
 pub fn import(environment: &RuntimeEnvironment, path: &Path, confirmed: bool) -> Result<CookieStatus, String> {
     if !confirmed { return Err("Confirm cookie import before reading the source file".into()); }
+    let _guard = COOKIE_WRITE.lock().map_err(|_| "Cookie 操作锁不可用")?;
     let value = read_source(path)?;
     let target = managed_path(environment).ok_or("无法定位用户目录")?;
     std::fs::create_dir_all(target.parent().expect("managed cookie path has a parent")).map_err(|_| "无法创建 ~/.multi-search 目录")?;
     let mut body = serde_json::to_vec_pretty(&value).map_err(|_| "无法序列化 Cookie")?;
     body.push(b'\n');
-    crate::secure_temp::replace_private_file(&target, &body).map_err(|_| "Cookie 导入失败，原文件未改动")?;
-    let text = target.to_string_lossy().into_owned();
-    let configured_path = set_configured(environment, true, |object| {
-        object.insert(SETTINGS_KEY.into(), Value::String(text.clone()));
-    })?;
+    let configured_path = set_configured(environment, &target, Some(&body))?;
     Ok(view(environment, configured_path))
 }
 
 pub fn delete(environment: &RuntimeEnvironment, confirmed: bool) -> Result<CookieStatus, String> {
     if !confirmed { return Err("Confirm cookie deletion".into()); }
+    let _guard = COOKIE_WRITE.lock().map_err(|_| "Cookie 操作锁不可用")?;
     let target = managed_path(environment).ok_or("无法定位用户目录")?;
-    match std::fs::remove_file(&target) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err("Cookie 删除失败".into()),
-    }
-    // Clear the setting only when it points at the managed copy; another explicit file stays.
-    let configured_path = set_configured(environment, false, |object| {
-        if configured(object).is_some_and(|p| same_path(&p, &target)) {
-            object.remove(SETTINGS_KEY);
-        }
-    })?;
+    let configured_path = set_configured(environment, &target, None)?;
     Ok(view(environment, configured_path))
 }
