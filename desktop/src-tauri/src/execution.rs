@@ -148,7 +148,7 @@ impl SearchTimeoutBudget {
     }
 }
 
-fn expand_tilde(raw: &str, environment: &RuntimeEnvironment) -> PathBuf {
+pub(crate) fn expand_tilde(raw: &str, environment: &RuntimeEnvironment) -> PathBuf {
     if raw == "~" {
         if let Some(home) = crate::config_db::home_directory(&environment.variables) {
             return home;

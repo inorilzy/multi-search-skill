@@ -128,6 +128,8 @@ pub(crate) const ENV_SECRET_MARKERS: &[&str] = &[
     "COOKIE",
     "JINA_KEY",
     "SERPAPI_KEY",
+    "EXA_SERVICE_KEY",
+    "STACKEXCHANGE_KEY",
 ];
 
 fn is_secret_name(name: &str) -> bool {

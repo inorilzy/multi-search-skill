@@ -1,7 +1,9 @@
 """Cookie loading and error redaction shared by X search and detail fetching."""
+import errno
 import json
 import os
 import re
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -20,6 +22,68 @@ class TwitterCookiesMissing(ValueError):
 
 
 DEFAULT_TWITTER_COOKIES_PATH = "~/.mcp-twikit/cookies.json"
+MAX_COOKIES_FILE_BYTES = 65_536
+
+
+def _read_cookie_file_bytes(path: str) -> bytes:
+    """Read a regular, non-link cookie file without blocking, capped at 64 KiB."""
+    try:
+        meta = os.lstat(path)
+    except FileNotFoundError:
+        raise TwitterCookiesMissing(f"cookies file not found: {_display_path(path)}") from None
+    except OSError as exc:
+        raise ValueError(f"cookies load failed: {scrub_twitter_error(exc)}") from None
+
+    reparse_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    if (
+        stat.S_ISLNK(meta.st_mode)
+        or (getattr(meta, "st_file_attributes", 0) & reparse_attr)
+        or not stat.S_ISREG(meta.st_mode)
+    ):
+        raise ValueError("cookies file must be a regular file")
+
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        raise TwitterCookiesMissing(f"cookies file not found: {_display_path(path)}") from None
+    except OSError as exc:
+        if exc.errno in {errno.ELOOP, errno.EISDIR}:
+            raise ValueError("cookies file must be a regular file") from None
+        raise ValueError(f"cookies load failed: {scrub_twitter_error(exc)}") from None
+
+    try:
+        opened = os.fstat(fd)
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or (getattr(opened, "st_file_attributes", 0) & reparse_attr)
+        ):
+            raise ValueError("cookies file must be a regular file")
+        chunks: list[bytes] = []
+        total = 0
+        limit = MAX_COOKIES_FILE_BYTES + 1
+        while total < limit:
+            chunk = os.read(fd, limit - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except ValueError:
+        raise
+    except OSError as exc:
+        raise ValueError(f"cookies load failed: {scrub_twitter_error(exc)}") from None
+    finally:
+        os.close(fd)
+
+    data = b"".join(chunks)
+    if len(data) > MAX_COOKIES_FILE_BYTES:
+        raise ValueError("cookies file exceeds 64 KiB limit")
+    return data
 
 
 def _effective_home() -> str:
@@ -131,12 +195,10 @@ def load_twitter_cookies(cookies: dict | list | str | os.PathLike[str] = "") -> 
     if isinstance(cookies, (dict, list)):
         return _normalize_cookies(cookies)
     path = resolve_twitter_cookies_path(cookies)
-    if not os.path.exists(path):
-        raise TwitterCookiesMissing(f"cookies file not found: {_display_path(path)}")
+    raw = _read_cookie_file_bytes(path)
     try:
         # utf-8-sig tolerates the BOM that PowerShell/Notepad prepend.
-        with open(path, encoding="utf-8-sig") as source:
-            loaded = json.load(source)
+        loaded = json.loads(raw.decode("utf-8-sig"))
     except Exception as exc:
         raise ValueError(f"cookies load failed: {scrub_twitter_error(exc)}") from None
     return _normalize_cookies(loaded)

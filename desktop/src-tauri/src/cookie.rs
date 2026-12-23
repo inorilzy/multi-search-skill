@@ -12,8 +12,96 @@ static COOKIE_WRITE: Mutex<()> = Mutex::new(());
 
 pub(crate) const FILE_NAME: &str = "twitter-cookies.json";
 const SETTINGS_KEY: &str = "twitter_cookies_path";
-const LIMIT: usize = 65_536;
+pub(crate) const LIMIT: usize = 65_536;
 const INVALID_COOKIE_MESSAGE: &str = "Cookie 内容无效：需要 auth_token 与 ct0，且每个值都是有限长度的字符串";
+
+#[cfg(target_os = "macos")]
+const UNIX_OPEN_FLAGS: i32 = 0x0004 | 0x0100; // O_NONBLOCK | O_NOFOLLOW
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const UNIX_OPEN_FLAGS: i32 = 0x0800 | 0x20000; // O_NONBLOCK | O_NOFOLLOW
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const UNIX_OPEN_FLAGS: i32 = 0x0800 | 0x8000; // O_NONBLOCK | O_NOFOLLOW
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    not(all(target_os = "linux", target_arch = "x86_64")),
+    not(all(target_os = "linux", target_arch = "aarch64"))
+))]
+const UNIX_OPEN_FLAGS: i32 = 0;
+
+/// Open a regular file without following symlinks/reparse points and without blocking
+/// on FIFOs or special devices (on Unix). Rejects non-regular files via both
+/// `symlink_metadata` and post-open `fstat`.
+pub(crate) fn open_regular_nonblock(path: &Path) -> Result<fs::File, &'static str> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| "无法读取 Cookie 文件")?;
+    if !metadata.is_file() || crate::windows_util::is_link(&metadata) {
+        return Err("Cookie 文件必须是普通文件");
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    if UNIX_OPEN_FLAGS != 0 {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(UNIX_OPEN_FLAGS);
+    }
+    let file = options.open(path).map_err(|_| "无法读取 Cookie 文件")?;
+    let opened_meta = file.metadata().map_err(|_| "无法读取 Cookie 文件")?;
+    if !opened_meta.is_file() || crate::windows_util::is_link(&opened_meta) {
+        return Err("Cookie 文件必须是普通文件");
+    }
+    Ok(file)
+}
+
+/// Read at most `limit + 1` bytes from a regular, non-link file without blocking.
+pub(crate) fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    let file = open_regular_nonblock(path)?;
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "无法读取 Cookie 文件".to_string())?;
+    if bytes.len() > limit {
+        return Err("Cookie JSON 超过 64 KiB".into());
+    }
+    Ok(bytes)
+}
+
+/// Read a cookie JSON file enforcing the shared 64 KiB regular-file contract.
+pub(crate) fn read_cookie_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    read_limited(path, LIMIT)
+}
+
+/// Read at most `limit + 1` bytes from a regular file (following symlinks, non-blocking on Unix).
+/// Used for credential store files (`keys.json`, `oauth.json`) in redaction so a FIFO or
+/// oversized file cannot hang or exhaust memory while preserving symlinked dotfiles.
+pub(crate) fn read_regular_follow_limited(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        #[cfg(target_os = "macos")]
+        const NONBLOCK: i32 = 0x0004;
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        const NONBLOCK: i32 = 0x0800;
+        #[cfg(all(
+            not(target_os = "macos"),
+            not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))
+        ))]
+        const NONBLOCK: i32 = 0;
+        if NONBLOCK != 0 {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(NONBLOCK);
+        }
+    }
+    let file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= limit).then_some(bytes)
+}
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -156,7 +244,15 @@ fn set_configured(
     let backup = target.with_file_name(&name);
     let existed = match fs::symlink_metadata(target) {
         Ok(meta) if meta.is_file() && !crate::windows_util::is_link(&meta) => {
-            let mut source = fs::File::open(target).map_err(|_| "无法读取原 Cookie 文件")?;
+            let source = open_regular_nonblock(target).map_err(|_| "无法安全访问受管 Cookie 文件")?;
+            let mut bytes = Vec::new();
+            source
+                .take((LIMIT + 1) as u64)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "无法读取原 Cookie 文件")?;
+            if bytes.len() > LIMIT {
+                return Err("原 Cookie 文件超过 64 KiB，未改动".into());
+            }
             let mut options = fs::OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
@@ -165,7 +261,7 @@ fn set_configured(
                 options.mode(0o600);
             }
             let mut copy = options.open(&backup).map_err(|_| "无法创建 Cookie 备份")?;
-            let saved = std::io::copy(&mut source, &mut copy).and_then(|_| copy.sync_all());
+            let saved = std::io::Write::write_all(&mut copy, &bytes).and_then(|_| copy.sync_all());
             drop(copy);
             if saved.is_err() {
                 fs::remove_file(&backup).map_err(|_| format!("原文件未改动，未能清理不完整备份 {name}"))?;
@@ -227,12 +323,7 @@ pub fn status(environment: &RuntimeEnvironment) -> Result<CookieStatus, String> 
 
 fn read_source(path: &Path) -> Result<Value, String> {
     if !path.is_absolute() { return Err("请选择 Cookie JSON 文件的绝对路径".into()); }
-    let metadata = std::fs::symlink_metadata(path).map_err(|_| "无法读取 Cookie 文件")?;
-    if !metadata.is_file() || crate::windows_util::is_link(&metadata) { return Err("Cookie 文件必须是普通文件".into()); }
-    let file = std::fs::File::open(path).map_err(|_| "无法读取 Cookie 文件")?;
-    let mut bytes = Vec::new();
-    file.take((LIMIT + 1) as u64).read_to_end(&mut bytes).map_err(|_| "无法读取 Cookie 文件")?;
-    if bytes.len() > LIMIT { return Err("Cookie JSON 超过 64 KiB".into()); }
+    let bytes = read_cookie_bytes(path)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "Cookie 文件必须是 UTF-8 JSON")?.trim_start_matches('\u{feff}');
     let value: Value = serde_json::from_str(text).map_err(|_| "Cookie 文件不是有效的 JSON")?;
     let value = normalize(value)?;
@@ -248,6 +339,9 @@ pub fn import(environment: &RuntimeEnvironment, path: &Path, confirmed: bool) ->
     std::fs::create_dir_all(target.parent().expect("managed cookie path has a parent")).map_err(|_| "无法创建 ~/.multi-search 目录")?;
     let mut body = serde_json::to_vec_pretty(&value).map_err(|_| "无法序列化 Cookie")?;
     body.push(b'\n');
+    if body.len() > LIMIT {
+        body = serde_json::to_vec(&value).map_err(|_| "无法序列化 Cookie")?;
+    }
     let configured_path = set_configured(environment, &target, Some(&body))?;
     Ok(view(environment, configured_path))
 }
