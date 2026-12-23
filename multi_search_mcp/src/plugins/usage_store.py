@@ -53,6 +53,7 @@ import math
 import os
 import re
 import sqlite3
+import tempfile
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -65,6 +66,7 @@ from .base import BalanceReport
 logger = logging.getLogger(__name__)
 
 USAGE_RETENTION_DAYS = 30
+USAGE_SCHEMA_VERSION = 1
 USAGE_FILE_NAME = "usage.sqlite"
 USAGE_FILE_MODE = 0o600
 BUSY_TIMEOUT_SECONDS = 0.1
@@ -132,11 +134,56 @@ def _window(now: datetime | None, days: int) -> tuple[str, str, str, str]:
     )
 
 
-def _check_database(conn: sqlite3.Connection) -> None:
+def _check_version(conn: sqlite3.Connection) -> int:
+    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if version < 0 or version > USAGE_SCHEMA_VERSION:
+        raise sqlite3.DatabaseError("unsupported usage database version")
+    return version
+
+
+def _check_database(conn: sqlite3.Connection) -> int:
+    version = _check_version(conn)
     if [row[0] for row in conn.execute("PRAGMA quick_check")] != ["ok"]:
         raise sqlite3.DatabaseError("invalid usage database")
     conn.execute(f"SELECT {_HISTORY_COLUMNS} FROM balance_history LIMIT 0")
     conn.execute(f"SELECT {_DAILY_COLUMNS} FROM call_daily LIMIT 0")
+    return version
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _initialize_database(target: Path) -> None:
+    """Create and initialize a new database before publishing it without overwrite."""
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent),
+    )
+    os.close(descriptor)
+    tmp_path = Path(temporary)
+    try:
+        if os.name == "posix":
+            tmp_path.chmod(USAGE_FILE_MODE)
+        with closing(sqlite3.connect(
+            tmp_path.absolute().as_uri() + "?mode=rw", uri=True, timeout=BUSY_TIMEOUT_SECONDS,
+        )) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                for schema in _SCHEMA:
+                    conn.execute(schema)
+                conn.execute(f"PRAGMA user_version = {USAGE_SCHEMA_VERSION}")
+        try:
+            # Atomic create-only publish: never replace an existing or winner file.
+            os.link(tmp_path, target)
+        except FileExistsError:
+            pass
+    finally:
+        for suffix in ("", "-wal", "-shm"):
+            _unlink_quietly(Path(f"{temporary}{suffix}"))
 
 
 def _write(statement: str, parameters: tuple, *, path, now) -> None:
@@ -145,24 +192,27 @@ def _write(statement: str, parameters: tuple, *, path, now) -> None:
         target = Path(path).expanduser() if path is not None else default_usage_path()
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, USAGE_FILE_MODE)
-        except FileExistsError:
-            created = False
-        else:
-            os.close(descriptor)
-            created = True
+            os.lstat(target)
+        except FileNotFoundError:
+            _initialize_database(target)
         with closing(sqlite3.connect(
             target.absolute().as_uri() + "?mode=rw", uri=True, timeout=BUSY_TIMEOUT_SECONDS,
         )) as conn:
-            if not created:
-                _check_database(conn)
+            _check_database(conn)
             if os.name == "posix":
                 target.chmod(USAGE_FILE_MODE)
-            conn.execute("PRAGMA journal_mode=WAL")
+            if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                conn.execute("PRAGMA journal_mode=WAL")
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
-                for schema in _SCHEMA:
-                    conn.execute(schema)
+                # Re-check version and tables under the write lock to avoid TOCTOU races.
+                version = _check_version(conn)
+                conn.execute(f"SELECT {_HISTORY_COLUMNS} FROM balance_history LIMIT 0")
+                conn.execute(f"SELECT {_DAILY_COLUMNS} FROM call_daily LIMIT 0")
+                if version < USAGE_SCHEMA_VERSION:
+                    for schema in _SCHEMA:
+                        conn.execute(schema)
+                    conn.execute(f"PRAGMA user_version = {USAGE_SCHEMA_VERSION}")
                 conn.execute(statement, parameters)
                 conn.execute("DELETE FROM balance_history WHERE fetched_at < ?", (history_start,))
                 conn.execute("DELETE FROM call_daily WHERE day < ?", (first_day,))
