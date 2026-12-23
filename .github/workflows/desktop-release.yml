@@ -14,6 +14,7 @@ concurrency:
 
 env:
   RELEASE_TAG: ${{ github.ref_name }}
+  RELEASE_REF_TYPE: ${{ github.ref_type }}
 
 jobs:
   prepare:
@@ -31,19 +32,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          python scripts/prepare_desktop_release.py --phase validate
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true || {
-              echo "Refusing to replace assets of an already published release" >&2
-              exit 1
-            }
-          else
-            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Multi Search $RELEASE_TAG" --notes-file "docs/desktop-release-${RELEASE_TAG#v}.md"
-          fi
+        run: python scripts/prepare_desktop_release.py --phase prepare-draft
 
   build:
     needs: prepare
+    if: github.ref_type == 'tag'
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -95,9 +88,17 @@ jobs:
         if: matrix.target == 'windows'
         shell: pwsh
         env:
-          WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
+          WINDOWS_SIGN_CERT_CONFIGURED: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 != '' }}
+          WINDOWS_SIGN_PASSWORD_CONFIGURED: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD != '' }}
         run: |
-          if ($env:WINDOWS_SIGN_CERT_BASE64 -and $env:WINDOWS_SIGN_CERT_BASE64.Trim()) {
+          $certFlag = $env:WINDOWS_SIGN_CERT_CONFIGURED
+          $passFlag = $env:WINDOWS_SIGN_PASSWORD_CONFIGURED
+          if ($certFlag -notin @('true', 'false')) { throw "Invalid WINDOWS_SIGN_CERT_CONFIGURED value: '$certFlag'" }
+          if ($passFlag -notin @('true', 'false')) { throw "Invalid WINDOWS_SIGN_PASSWORD_CONFIGURED value: '$passFlag'" }
+          if ($passFlag -eq 'true' -and $certFlag -ne 'true') {
+            throw 'WINDOWS_SIGN_CERT_PASSWORD is configured without WINDOWS_SIGN_CERT_BASE64'
+          }
+          if ($certFlag -eq 'true') {
             $tool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
             if (-not $tool) { throw 'Windows SDK signtool is required for the configured certificate' }
             $tool.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
@@ -106,12 +107,19 @@ jobs:
             "configured=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           }
       - name: Build, verify and sign bundled CLI (Windows)
-        if: matrix.target == 'windows'
+        if: matrix.target == 'windows' && steps.windows-signing.outputs.configured == 'true'
         shell: pwsh
         env:
+          WINDOWS_SIGN_REQUIRED: "1"
           WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
           WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
           WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
+        run: |
+          python scripts/prepare_desktop_release.py --phase bundle --require-signing
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and verify bundled CLI (Windows, unsigned)
+        if: matrix.target == 'windows' && steps.windows-signing.outputs.configured == 'false'
+        shell: pwsh
         run: |
           python scripts/prepare_desktop_release.py --phase bundle
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -129,16 +137,31 @@ jobs:
       - name: Check desktop types
         working-directory: desktop
         run: npm run typecheck
-      - name: Build Windows installer
+      - name: Build Windows desktop binary
         if: matrix.target == 'windows'
         working-directory: desktop
         shell: pwsh
+        run: |
+          npm run tauri -- build --config ../dist/windows-bundle.conf.json --no-bundle --no-sign -- --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Bundle and sign Windows installer
+        if: matrix.target == 'windows' && steps.windows-signing.outputs.configured == 'true'
+        working-directory: desktop
+        shell: pwsh
         env:
+          WINDOWS_SIGN_REQUIRED: "1"
           WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
           WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
           WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
         run: |
-          npm run tauri -- build --config ../dist/windows-bundle.conf.json --bundles nsis -- --locked
+          npm run tauri -- bundle --config ../dist/windows-bundle.conf.json --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Bundle Windows installer (unsigned)
+        if: matrix.target == 'windows' && steps.windows-signing.outputs.configured == 'false'
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          npm run tauri -- bundle --config ../dist/windows-bundle.conf.json --bundles nsis --no-sign
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build macOS application
         if: matrix.target == 'macos'
@@ -165,7 +188,7 @@ jobs:
           python scripts/prepare_desktop_release.py --phase package-artifacts --require-signature
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Stage Windows installer, checksums and signature status
-        if: matrix.target == 'windows' && steps.windows-signing.outputs.configured != 'true'
+        if: matrix.target == 'windows' && steps.windows-signing.outputs.configured == 'false'
         shell: pwsh
         run: |
           python scripts/prepare_desktop_release.py --phase package-artifacts
@@ -183,6 +206,7 @@ jobs:
 
   publish:
     needs: [prepare, build]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -209,4 +233,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          WINDOWS_SIGN_CERT_CONFIGURED: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 != '' }}
+          WINDOWS_SIGN_PASSWORD_CONFIGURED: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD != '' }}
         run: python scripts/prepare_desktop_release.py --phase publish

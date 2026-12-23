@@ -43,7 +43,9 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 from bundle_manifest import BundleError  # noqa: E402
 from build_cli_bundle import TARGETS, build  # noqa: E402
-from build_inputs import BuildInputError, check_rustc, extract_python, load_lock, lock_target, verify_file  # noqa: E402
+from build_inputs import (  # noqa: E402
+    BuildInputError, check_rustc, extract_python, load_lock, lock_target, strip_signing_env, verify_file,
+)
 from sign_windows import SigningError, sign_file  # noqa: E402
 
 REPO = SCRIPTS_DIR.parent
@@ -53,14 +55,21 @@ REQUIREMENTS = SCRIPTS_DIR / "cli-bundle-requirements.txt"
 PYTHON_VERSION = "3.12"
 
 
-def compile_launcher(source: Path, output: Path, rust_target: str | None = None) -> Path:
+def compile_launcher(
+    source: Path,
+    output: Path,
+    rust_target: str | None = None,
+    *,
+    environ=None,
+    runner=subprocess.run,
+) -> Path:
     if not source.is_file():
         raise BundleError(f"launcher source is missing: {source}")
     output.parent.mkdir(parents=True, exist_ok=True)
     command = ["rustc", "--edition=2021", "-O", str(source), "-o", str(output)]
     if rust_target:
         command.extend(["--target", rust_target])
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = runner(command, capture_output=True, text=True, env=strip_signing_env(environ))
     if result.returncode != 0 or not output.is_file():
         raise BundleError(f"launcher compile failed: {result.stderr.strip()}")
     return output
@@ -100,18 +109,35 @@ def codesign_macos_bundle(root: Path) -> int:
     return count
 
 
-def _uv_install(args: list[str], site: Path, what: str, platform_tag: str) -> None:
-    result = subprocess.run(
+def _uv_install(
+    args: list[str],
+    site: Path,
+    what: str,
+    platform_tag: str,
+    *,
+    environ=None,
+    runner=subprocess.run,
+) -> None:
+    result = runner(
         ["uv", "pip", "install", "--offline", "--no-deps", *args, "--target", str(site),
          "--python-platform", platform_tag, "--python-version", PYTHON_VERSION],
         capture_output=True,
         text=True,
+        env=strip_signing_env(environ),
     )
     if result.returncode != 0:
         raise BundleError(f"offline install of {what} failed: {result.stderr.strip()[-400:]}")
 
 
-def install_runtime(runtime: Path, requirements: Path, wheel: Path, target: str = "windows") -> None:
+def install_runtime(
+    runtime: Path,
+    requirements: Path,
+    wheel: Path,
+    target: str = "windows",
+    *,
+    environ=None,
+    runner=subprocess.run,
+) -> None:
     """Populate the runtime's site-packages offline: pinned hashed deps and the project wheel.
 
     Only site-packages is rebuilt; the verified CPython (python.exe/python3.12, stdlib) is kept.
@@ -134,8 +160,16 @@ def install_runtime(runtime: Path, requirements: Path, wheel: Path, target: str 
     if site.exists():
         shutil.rmtree(site)
     site.mkdir(parents=True)
-    _uv_install(["--require-hashes", "-r", str(requirements)], site, "pinned dependencies", platform_tag)
-    _uv_install([str(wheel)], site, "project wheel", platform_tag)
+    _uv_install(
+        ["--require-hashes", "-r", str(requirements)],
+        site, "pinned dependencies", platform_tag,
+        environ=environ, runner=runner,
+    )
+    _uv_install(
+        [str(wheel)],
+        site, "project wheel", platform_tag,
+        environ=environ, runner=runner,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
