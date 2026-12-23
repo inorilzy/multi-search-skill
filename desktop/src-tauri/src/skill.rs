@@ -124,6 +124,11 @@ fn blocked_plan(host: &str, scope: &str, status: &str, reason: String, target: O
     }
 }
 
+pub(crate) enum SkillCliError {
+    Missing(String),
+    Incompatible(String),
+}
+
 /// Skill install/capability domain. `discovery` supplies the user-CLI lookup
 /// the plan needs; nothing else is shared with the manager.
 pub(crate) struct SkillManager<'a> {
@@ -132,6 +137,14 @@ pub(crate) struct SkillManager<'a> {
 }
 
 impl SkillManager<'_> {
+    /// Resolves and checks the CLI used by Skill install, status, and update so all three
+    /// entrypoints enforce the same selection and compatibility rules.
+    pub(crate) fn check_skill_cli(&self) -> Result<(), SkillCliError> {
+        let cli = self.discovery.skill_cli().map_err(SkillCliError::Missing)?;
+        let path = cli.path.as_deref().unwrap_or_default();
+        check_compatibility(self.environment, path).map_err(SkillCliError::Incompatible)
+    }
+
     pub fn skill_plan(&self, host: &str, scope: &str, project: Option<PathBuf>) -> SkillPlan {
         let target = match target_directory(&self.environment, host, scope, project.as_deref()) {
             Ok(target) => target,
@@ -151,26 +164,17 @@ impl SkillManager<'_> {
                 Some(target_text),
             );
         }
-        let status = self.discovery.detect();
-        // A verified managed install is the CLI the desktop itself executes. Platforms without a
-        // user-PATH registration backend (Linux) cannot make the user row ready, so requiring a
-        // PATH entry there would leave a just-installed CLI unusable.
-        let cli = if status.user.status == "ready" {
-            status.user
-        } else if status.managed
-            && status.execution.status == "ready"
-            && !self.discovery.user_path_store_readable()
-        {
-            status.execution
-        } else {
-            let reason = format!(
-                "在用户 PATH 中找不到 multi-search CLI（{}）。请先在“安装 CLI”页安装并加入 PATH，然后重启本应用。",
-                status.user.status
-            );
-            return blocked_plan(host, scope, "cli_missing", reason, Some(target_text));
-        };
-        if let Err(reason) = check_compatibility(self.environment, cli.path.as_deref().unwrap_or_default()) {
-            return blocked_plan(host, scope, "cli_incompatible", reason, Some(target_text));
+        match self.check_skill_cli() {
+            Ok(()) => {}
+            Err(SkillCliError::Missing(user_status)) => {
+                let reason = format!(
+                    "在用户 PATH 中找不到 multi-search CLI（{user_status}）。请先在“安装 CLI”页安装并加入 PATH，然后重启本应用。"
+                );
+                return blocked_plan(host, scope, "cli_missing", reason, Some(target_text));
+            }
+            Err(SkillCliError::Incompatible(reason)) => {
+                return blocked_plan(host, scope, "cli_incompatible", reason, Some(target_text));
+            }
         }
         SkillPlan {
             host: host.into(),

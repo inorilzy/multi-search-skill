@@ -1083,3 +1083,70 @@ fn linked_agents_junction_never_modifies_external_files() {
     assert!(outside.join("interface.yaml").is_file());
     assert!(target.join("SKILL.md").is_file());
 }
+
+#[test]
+fn missing_or_unmanaged_cli_blocks_plan_status_and_update_consistently() {
+    use multi_search_desktop::user_path::UnsupportedPathStore;
+    use std::sync::Arc;
+
+    let profile = common::Profile::new();
+    install_global(&profile);
+    let target = skill_dir(&profile.root);
+    mark_outdated(&target);
+
+    // Only an unmanaged app_path CLI exists; user_path is empty and user-PATH registration is
+    // unavailable. None of plan, status, or update may accept an unmanaged execution fallback.
+    let mut unmanaged_env = profile.environment.clone();
+    unmanaged_env.user_path.clear();
+    let unmanaged_manager = DesktopManager::with_user_path_store(
+        unmanaged_env,
+        Arc::new(UnsupportedPathStore("当前平台不支持用户 PATH 注册".into())),
+    );
+    let detected = unmanaged_manager.detect_cli();
+    assert!(!detected.managed);
+    assert_eq!(detected.execution.status, "ready");
+    assert_eq!(detected.user.status, "missing");
+
+    assert_eq!(
+        unmanaged_manager
+            .skill_plan("agents", "global", None)
+            .status,
+        "cli_missing"
+    );
+    let status = unmanaged_manager
+        .skill_status("claude-code", "global", None)
+        .unwrap();
+    assert_eq!(status.state, multi_search_desktop::InstallState::Outdated);
+    assert!(!status.cli_compatible);
+    assert!(!status.can_update);
+    assert_eq!(
+        unmanaged_manager
+            .skill_update("claude-code", "global", None, false)
+            .status,
+        "blocked"
+    );
+
+    // No CLI on either app_path or user_path also blocks all three entrypoints.
+    let mut absent_env = profile.environment.clone();
+    absent_env.app_path.clear();
+    absent_env.user_path.clear();
+    let absent_manager = DesktopManager::with_user_path_store(
+        absent_env,
+        Arc::new(UnsupportedPathStore("当前平台不支持用户 PATH 注册".into())),
+    );
+    assert_eq!(
+        absent_manager.skill_plan("agents", "global", None).status,
+        "cli_missing"
+    );
+    let absent_status = absent_manager
+        .skill_status("claude-code", "global", None)
+        .unwrap();
+    assert!(!absent_status.cli_compatible);
+    assert!(!absent_status.can_update);
+    assert_eq!(
+        absent_manager
+            .skill_update("claude-code", "global", None, false)
+            .status,
+        "blocked"
+    );
+}
