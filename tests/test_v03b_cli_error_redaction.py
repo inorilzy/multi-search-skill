@@ -17,6 +17,7 @@ from multi_search_mcp import cli
 from multi_search_mcp.src import service
 from multi_search_mcp.src.plugins import login as login_module
 from multi_search_mcp.src.scrape.scrapers import exa as exa_scraper
+from multi_search_mcp.src.search import error_redaction
 from multi_search_mcp.src.search.search_runner import ProviderSpec
 from multi_search_mcp.src.support import debug_log, http_errors
 from multi_search_mcp.src.support.secrets import scrub_secrets
@@ -377,6 +378,61 @@ class SearchRedactionTests(_V03bTestCase):
         self.assertIn("<redacted>", payload["scrapes"][0]["error"])
         self.assertIn("<redacted>", payload["results"][0]["body_error"])
         self.assertIn("<redacted>", payload["diagnostics"]["body_failures"][0]["error"])
+
+    def test_error_redaction_helper_preserves_exception_and_response_contracts(self):
+        secret = "SYNTH_HELPER_SECRET_8811"
+
+        class _MultiArgError(Exception):
+            def __init__(self, message: str, code: int):
+                super().__init__(message)
+                self.code = code
+
+        with self.assertRaises(ValueError) as value_ctx:
+            try:
+                raise ValueError(f"boom {secret}")
+            except Exception as exc:
+                error_redaction.reraise_scrubbed(exc, (secret,))
+        self.assertEqual(str(value_ctx.exception), "boom <redacted>")
+        self.assertIsNone(value_ctx.exception.__cause__)
+
+        with self.assertRaises(RuntimeError) as fallback_ctx:
+            try:
+                raise _MultiArgError(f"boom {secret}", 42)
+            except Exception as exc:
+                error_redaction.reraise_scrubbed(exc, (secret,))
+        self.assertEqual(str(fallback_ctx.exception), "boom <redacted>")
+        self.assertIsNone(fallback_ctx.exception.__cause__)
+
+        original = _MultiArgError("clean message", 7)
+        with self.assertRaises(_MultiArgError) as clean_ctx:
+            try:
+                raise original
+            except Exception as exc:
+                error_redaction.reraise_scrubbed(exc, (secret,))
+        self.assertIs(clean_ctx.exception, original)
+
+        long_prefix = "x" * 2100
+        shared_errors = [{"error": f"{long_prefix} {secret}"}]
+        response = {
+            "errors": shared_errors,
+            "provider_status": [{"errors": [{"error": f"status {secret}"}]}],
+            "diagnostics": {
+                "provider_failures": shared_errors,
+                "query_failures": [{"errors": [{"error": f"query {secret}"}]}],
+            },
+        }
+        error_redaction.scrub_search_response_errors(response, (secret,))
+        self.assertEqual(response["errors"][0]["error"], f"{long_prefix} <redacted>")
+        self.assertEqual(response["diagnostics"]["provider_failures"], response["errors"])
+        self.assertEqual(response["provider_status"][0]["errors"][0]["error"], "status <redacted>")
+        self.assertEqual(
+            response["diagnostics"]["query_failures"][0]["errors"][0]["error"],
+            "query <redacted>",
+        )
+        self.assertEqual(
+            error_redaction.scrub_error_text(f"ok {secret}", (secret,)),
+            "ok <redacted>",
+        )
 
 
 class LoginRedactionTests(_V03bTestCase):
