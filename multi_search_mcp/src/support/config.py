@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .home import (
+from multi_search_mcp.src.support.home import (
     APP_DIR_NAME,
     app_data_dir,
     expand_user_path,

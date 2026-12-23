@@ -60,6 +60,33 @@ class SourceCheckoutDetectionTests(unittest.TestCase):
                 self.assertNotIn("site-packages", str(path))
                 self.assertEqual(installed.load_config(), {}, "the site-packages config must never be read")
 
+    def test_standalone_loaded_module_keeps_shared_home_priority(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            site_packages = root / "site-packages"
+            module_path = site_packages / "multi_search_mcp" / "src" / "support" / "config.py"
+            module_path.parent.mkdir(parents=True)
+            module_path.write_text(Path(config.__file__).read_text(encoding="utf-8"), encoding="utf-8")
+            (site_packages / "multi-search-config.json").write_text('{"type": "dev"}', encoding="utf-8")
+
+            spec = importlib.util.spec_from_file_location("multi_search_installed_config_home", module_path)
+            installed = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(installed)
+
+            profile = root / "profile"
+            posix_home = root / "posix-home"
+            expected = profile / ".multi-search" / "multi-search-config.json"
+            with mock.patch.dict(os.environ, {
+                "USERPROFILE": str(profile),
+                "HOME": str(posix_home),
+                installed.CONFIG_ENV_VAR: "",
+                installed.CONFIG_DB_ENV: str(root / "absent-config.sqlite"),
+            }):
+                self.assertEqual(installed.home_from_environment(), profile)
+                self.assertEqual(installed.user_config_path(), expected)
+                self.assertEqual(installed.resolve_config_path_source(), (expected, "defaults"))
+                self.assertNotIn("site-packages", str(installed.resolve_config_path()))
+
 
 class SourceTreeFallbackTests(unittest.TestCase):
     def test_source_checkout_reads_the_dev_file_only_when_the_user_file_is_absent(self):
