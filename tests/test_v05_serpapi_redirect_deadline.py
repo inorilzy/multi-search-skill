@@ -138,16 +138,27 @@ class SerpApiRedirectDeadlineTests(unittest.TestCase):
         )
 
     def test_blocked_getaddrinfo_does_not_exceed_redirect_deadline(self):
+        dns_entered = threading.Event()
         release = threading.Event()
         prefix = "test-serpapi-v05-dns"
         pool = BoundedDaemonExecutor(
             max_workers=1, thread_name_prefix=prefix, max_detached=1,
         )
+        dial_targets = []
 
         def slow_getaddrinfo(host, port, *args, **kwargs):
             if host == "www.google.com":
+                dns_entered.set()
                 release.wait(timeout=2.0)
             raise socket.gaierror(-2, "mock dns complete")
+
+        def fake_create_connection(
+            address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, **kwargs,
+        ):
+            dial_targets.append(address)
+            host, port = address
+            socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            raise AssertionError("mock dns must stop before opening a socket")
 
         def fake_http(req, timeout, **options):
             url = getattr(req, "full_url", req)
@@ -155,19 +166,25 @@ class SerpApiRedirectDeadlineTests(unittest.TestCase):
                 return _api_response([OPAQUE_SLOW])
             return support_http.urlopen_retry(req, timeout=timeout, **options)
 
-        try:
-            started = time.monotonic()
-            with mock.patch.object(serpapi, "_REDIRECT_POOL", pool), \
-                    mock.patch.object(socket, "getaddrinfo", side_effect=slow_getaddrinfo), \
-                    mock.patch.object(serpapi, "urlopen_retry", side_effect=fake_http):
+        with mock.patch.object(serpapi, "_REDIRECT_POOL", pool), \
+                mock.patch.object(socket, "create_connection", side_effect=fake_create_connection), \
+                mock.patch.object(socket, "getaddrinfo", side_effect=slow_getaddrinfo), \
+                mock.patch.object(serpapi, "urlopen_retry", side_effect=fake_http):
+            try:
+                started = time.monotonic()
                 rows = serpapi.search_serpapi("query", "fixture-key", timeout=0.15)
-            elapsed = time.monotonic() - started
-        finally:
-            release.set()
-            pool.shutdown(wait=True, cancel_futures=True)
+                elapsed = time.monotonic() - started
+                entered = dns_entered.wait(timeout=0.5)
+            finally:
+                release.set()
+                pool.shutdown(wait=True, cancel_futures=True)
 
+        self.assertTrue(entered, "worker did not enter blocked getaddrinfo stub")
+        self.assertEqual(dial_targets, [("www.google.com", 443)])
         self.assertLess(elapsed, 0.5)
         self.assertEqual([row["url"] for row in rows], [OPAQUE_SLOW])
+        self.assertEqual(pool.detached_count, 0)
+        self.assertEqual(_live_threads(prefix), [])
 
     def test_stalled_redirect_does_not_delay_subprocess_exit_direct_or_via_runner(self):
         scripts = {
