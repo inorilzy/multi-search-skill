@@ -47,9 +47,12 @@ class CredentialConcurrency(unittest.TestCase):
 
         def delayed_replace(src, dst):
             tests = Path(__file__).resolve().parent
+            # Restore the fixture HOME after suite isolation so both writers use the same lock.
             child = subprocess.Popen(
-                [sys.executable, "-B", "-c", "from test_m12_credential_concurrency import competing_writer; "
-                 "import sys; competing_writer(sys.argv[1])", operation],
+                [sys.executable, "-B", "-c", "import os, sys; "
+                 "os.environ['HOME'] = os.environ['USERPROFILE'] = sys.argv[1]; "
+                 "from test_m12_credential_concurrency import competing_writer; "
+                 "competing_writer(sys.argv[2])", os.environ["HOME"], operation],
                 cwd=tests.parent, env={**os.environ, "PYTHONPATH": str(tests)},
                 stdout=subprocess.PIPE, text=True,
             )

@@ -73,8 +73,12 @@ class DashboardLogoutTests(unittest.TestCase):
         keys = {**self.search, "exa_admin": "synthetic-admin"}
         self.keys.write_text(json.dumps(keys), encoding="utf-8")
         oauth_store.write_oauth_file_atomic(None, {**self.other, "exa_admin": self.web, "brave_dashboard": self.web})
+        # The suite resets child HOME, so restore this fixture before loading the CLI.
         jobs = [subprocess.Popen(
-            [sys.executable, "-m", "multi_search_mcp.cli", "logout", provider, "--credential", entry],
+            [sys.executable, "-c", "import os, runpy, sys; "
+             "os.environ['HOME'] = os.environ['USERPROFILE'] = sys.argv.pop(1); "
+             "runpy.run_module('multi_search_mcp.cli', run_name='__main__', alter_sys=True)",
+             os.environ["HOME"], "logout", provider, "--credential", entry],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         ) for provider, entry in (("exa", "exa_admin"), ("brave", "brave_dashboard"), ("exa", "exa_admin"))]
         results = [job.communicate(timeout=15) for job in jobs]
