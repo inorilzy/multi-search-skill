@@ -40,6 +40,11 @@ path = "tests/oauth_login.rs"
 required-features = ["test-fixtures"]
 
 [[test]]
+name = "m07_login_events"
+path = "tests/m07_login_events.rs"
+required-features = ["test-fixtures"]
+
+[[test]]
 name = "twitter_session"
 path = "tests/twitter_session.rs"
 required-features = ["test-fixtures"]

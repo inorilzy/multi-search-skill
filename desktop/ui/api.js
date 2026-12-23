@@ -212,8 +212,13 @@ export function managementApi(invoke) {
         throw new ApiError(new TypeError('dashboard login requires a provider id'), 'INVALID_ARGUMENT');
       }
       const result = await call('dashboard_login', { provider: provider.trim() });
-      if (typeof result !== 'boolean') throw new ApiError(new TypeError('dashboard login expected a boolean'), 'INVALID_PAYLOAD');
-      return result;
+      // Accept both the structured result and legacy boolean responses.
+      if (typeof result === 'boolean') return result;
+      try {
+        return expect('DashboardLoginResult', result);
+      } catch (error) {
+        throw new ApiError(error, 'INVALID_PAYLOAD');
+      }
     },
     dashboardLoginCancel: provider => call('dashboard_login_cancel', { provider }),
     skillPlan: (host, scope, project) => call('skill_plan', { host, scope, project }, 'SkillPlan'),

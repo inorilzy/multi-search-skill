@@ -169,7 +169,7 @@ async fn dashboard_login(
     manager: tauri::State<'_, Arc<DesktopManager>>,
     logins: tauri::State<'_, Arc<crate::dashboard_login::DashboardLogins>>,
     provider: String,
-) -> Result<bool, String> {
+) -> Result<crate::DashboardLoginResult, String> {
     let manager = manager.inner().clone();
     let logins = logins.inner().clone();
     offload(move || logins.login(&manager, &provider), "dashboard_login_failed").await

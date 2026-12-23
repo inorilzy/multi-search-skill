@@ -5,8 +5,7 @@ pub(crate) mod config_db;
 pub mod cookie;
 pub mod credential;
 pub mod credential_commands;
-#[cfg(any(feature = "native-window", test))]
-mod dashboard_login;
+pub mod dashboard_login;
 pub mod diagnostics;
 mod environment;
 mod errors;
@@ -39,6 +38,7 @@ mod window;
 pub use diagnostics::{CliStatus, Discovery, RuntimeEnvironment, CLI_FILE_NAME};
 
 pub use execution::{ExecutionStatus, SearchOptions};
+pub use dashboard_login::DashboardLoginResult;
 pub use manager::DesktopManager;
 pub use oauth_login::OAuthLoginStatus;
 pub use skill::{SkillInstall, SkillPlan};
@@ -59,6 +59,7 @@ pub mod contract {
     pub use crate::credential_commands::{
         CredentialOverview, CredentialValue, TestOutcome,
     };
+    pub use crate::dashboard_login::DashboardLoginResult;
     pub use crate::diagnostics::{CliStatus, Discovery};
     pub use crate::execution::{ExecutionStatus, SearchOptions};
     pub use crate::install::{AppInfo, InstallOutcome, InstallPlan, InstallStep};
