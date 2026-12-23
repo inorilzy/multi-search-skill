@@ -60,6 +60,28 @@ fn find_cli(paths: &[PathBuf]) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Selects the ready CLI that Skill install, status, and update should check.
+///
+/// Prefers the user PATH row so platforms with PATH registration (and Linux users who already
+/// have a CLI on PATH) validate the executable their host shell will run. Only when no
+/// user-PATH registration backend is readable (Linux, or an unsupported macOS shell) may a
+/// verified, ready managed CLI stand in so install, status, and update stay consistent.
+pub(crate) fn select_skill_cli(
+    status: &CliStatus,
+    user_path_store_readable: bool,
+) -> Option<&Discovery> {
+    let ready = |row: &Discovery| {
+        row.status == "ready" && row.path.as_deref().is_some_and(|path| !path.is_empty())
+    };
+    if ready(&status.user) {
+        Some(&status.user)
+    } else if status.managed && ready(&status.execution) && !user_path_store_readable {
+        Some(&status.execution)
+    } else {
+        None
+    }
+}
+
 /// CLI discovery and execution-path selection. Stateless: every method takes
 /// the environment it should inspect, so this domain owns no shared state.
 pub(crate) struct CliDiscovery<'a> {
@@ -233,6 +255,17 @@ impl<'a> CliDiscovery<'a> {
             .ok_or_else(|| "CLI 路径不可用".into())
     }
 
+    /// Selects the CLI for Skill install, status, and update compatibility checks.
+    ///
+    /// Returns the selected ready `Discovery`, or the user row's status when no eligible CLI is
+    /// available.
+    pub(crate) fn skill_cli(&self) -> Result<Discovery, String> {
+        let status = self.detect();
+        select_skill_cli(&status, self.user_path_store_readable())
+            .cloned()
+            .ok_or(status.user.status)
+    }
+
     /// Whether the connected user-PATH store can be read. Linux attaches an unsupported store
     /// because it has no registration backend; discovery then falls back to the process PATH.
     pub(crate) fn user_path_store_readable(&self) -> bool {
@@ -322,5 +355,119 @@ impl<'a> CliDiscovery<'a> {
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(status: &str, path: Option<&str>) -> Discovery {
+        Discovery {
+            status: status.into(),
+            path: path.map(str::to_string),
+            version: (status == "ready").then(|| "0.4.3".into()),
+            reason: String::new(),
+        }
+    }
+
+    fn status(user: Discovery, execution: Discovery, managed: bool) -> CliStatus {
+        CliStatus {
+            app: row("missing", None),
+            user,
+            restart_required: false,
+            execution,
+            managed,
+        }
+    }
+
+    #[test]
+    fn select_skill_cli_prefers_ready_user_path_over_managed_cli() {
+        let cli_status = status(
+            row("ready", Some("/usr/local/bin/multi-search")),
+            row("ready", Some("/home/u/.local/share/MultiSearch/cli/bin/multi-search")),
+            true,
+        );
+        for store_readable in [false, true] {
+            let selected = select_skill_cli(&cli_status, store_readable)
+                .expect("ready user PATH CLI must be selected");
+            assert_eq!(
+                selected.path.as_deref(),
+                Some("/usr/local/bin/multi-search")
+            );
+        }
+    }
+
+    #[test]
+    fn select_skill_cli_falls_back_to_managed_execution_only_when_store_unreadable() {
+        let cli_status = status(
+            row("missing", None),
+            row("ready", Some("/home/u/.local/share/MultiSearch/cli/bin/multi-search")),
+            true,
+        );
+        let selected = select_skill_cli(&cli_status, false)
+            .expect("unreadable user PATH store must allow verified managed CLI");
+        assert_eq!(
+            selected.path.as_deref(),
+            Some("/home/u/.local/share/MultiSearch/cli/bin/multi-search")
+        );
+        assert!(
+            select_skill_cli(&cli_status, true).is_none(),
+            "readable user PATH store must still require user PATH registration"
+        );
+    }
+
+    #[test]
+    fn select_skill_cli_rejects_unmanaged_execution_fallback() {
+        let cli_status = status(
+            row("missing", None),
+            row("ready", Some("/app/bin/multi-search")),
+            false,
+        );
+        assert!(select_skill_cli(&cli_status, false).is_none());
+        assert!(select_skill_cli(&cli_status, true).is_none());
+    }
+
+    #[test]
+    fn select_skill_cli_rejects_unready_managed_cli_and_empty_paths() {
+        for bad_status in ["missing", "not_executable", "version_failed", "unavailable"] {
+            let cli_status = status(
+                row("missing", None),
+                row(
+                    bad_status,
+                    Some("/home/u/.local/share/MultiSearch/cli/bin/multi-search"),
+                ),
+                true,
+            );
+            assert!(
+                select_skill_cli(&cli_status, false).is_none(),
+                "managed status {bad_status} must not be selected"
+            );
+        }
+        let empty_user = status(
+            row("ready", Some("")),
+            row("ready", Some("/home/u/.local/share/MultiSearch/cli/bin/multi-search")),
+            true,
+        );
+        assert_eq!(
+            select_skill_cli(&empty_user, false).and_then(|d| d.path.as_deref()),
+            Some("/home/u/.local/share/MultiSearch/cli/bin/multi-search")
+        );
+        let missing_exec_path = status(row("missing", None), row("ready", None), true);
+        assert!(select_skill_cli(&missing_exec_path, false).is_none());
+    }
+
+    #[test]
+    fn select_skill_cli_falls_back_when_user_path_cli_failed_version_check() {
+        let cli_status = status(
+            row("version_failed", Some("/usr/local/bin/multi-search")),
+            row("ready", Some("/home/u/.local/share/MultiSearch/cli/bin/multi-search")),
+            true,
+        );
+        assert_eq!(
+            select_skill_cli(&cli_status, false).and_then(|d| d.path.as_deref()),
+            Some("/home/u/.local/share/MultiSearch/cli/bin/multi-search")
+        );
+        assert!(select_skill_cli(&cli_status, true).is_none());
     }
 }

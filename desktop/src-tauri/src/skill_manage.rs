@@ -1,9 +1,8 @@
 //! Status, safe update, and safe removal of the CLI-only Skill this tool installed.
 //! Only files listed in our marker are ever touched; unknown files and other skills are never deleted.
-use crate::skill::{record_target, STAGING_ID};
+use crate::skill::{record_target, SkillCliError, SkillManager, STAGING_ID};
 use crate::skill_common::{self, reload_hint, skill_version, FILES, MARKER};
 use crate::windows_util::is_link;
-use crate::skill::SkillManager;
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
@@ -376,19 +375,13 @@ impl SkillManager<'_> {
             };
         }
         // Compatibility is checked by the same path as install; an incompatible CLI blocks the update.
-        let cli = self.discovery.detect().user;
-        if cli.status != "ready" {
-            return UpdateOutcome {
-                status: "blocked".into(),
-                verified: false,
-                backup: None,
-                reason: format!(
-                    "在用户 PATH 中找不到 multi-search CLI（{}）。请先在“安装 CLI”页安装并加入 PATH，然后重启本应用。",
-                    cli.status
+        if let Err(error) = self.check_skill_cli() {
+            let reason = match error {
+                SkillCliError::Missing(user_status) => format!(
+                    "在用户 PATH 中找不到 multi-search CLI（{user_status}）。请先在“安装 CLI”页安装并加入 PATH，然后重启本应用。"
                 ),
+                SkillCliError::Incompatible(reason) => reason,
             };
-        }
-        if let Err(reason) = crate::skill::check_compatibility(self.environment, cli.path.as_deref().unwrap_or_default()) {
             return UpdateOutcome {
                 status: "blocked".into(),
                 verified: false,
@@ -634,15 +627,12 @@ impl SkillManager<'_> {
     ) -> Result<SkillStatus, String> {
         let target = join_target(self, host, scope, project)?;
         let (state, installed_version, modified_files, unknown_entries, reason) = classify(&target);
-        let cli = self.discovery.detect().user;
-        let compatibility = if cli.status == "ready" {
-            crate::skill::check_compatibility(self.environment, cli.path.as_deref().unwrap_or_default())
-        } else {
-            Err(format!(
-                "在用户 PATH 中找不到 multi-search CLI（{}）。请先安装兼容的 CLI 并加入 PATH。",
-                cli.status
-            ))
-        };
+        let compatibility = self.check_skill_cli().map_err(|error| match error {
+            SkillCliError::Missing(user_status) => format!(
+                "在用户 PATH 中找不到 multi-search CLI（{user_status}）。请先安装兼容的 CLI 并加入 PATH。"
+            ),
+            SkillCliError::Incompatible(reason) => reason,
+        });
         let cli_compatible = compatibility.is_ok();
         let compatibility_reason = compatibility
             .err()
