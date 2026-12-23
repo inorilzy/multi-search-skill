@@ -23,6 +23,9 @@ use std::{
 /// and the final event.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(330);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// Grace period after a `complete` event so a post-login balance probe (`BALANCE_TOTAL_TIMEOUT_SECONDS`
+/// = 15s) can finish flushing `balance-cache.json` and exit naturally before the tree is reaped.
+const COMPLETE_EXIT_GRACE: Duration = Duration::from_secs(20);
 /// Only hosts the plugin catalog declares for its OAuth flow may be handed to the OS browser.
 const OAUTH_HOSTS: &[&str] = &["www.firecrawl.dev", "platform.parallel.ai"];
 
@@ -80,6 +83,7 @@ pub struct OAuthLogins {
     next_id: AtomicU64,
     closed: AtomicBool,
     opener: BrowserOpener,
+    complete_grace: Duration,
 }
 
 impl Default for OAuthLogins {
@@ -95,7 +99,14 @@ impl OAuthLogins {
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             opener,
+            complete_grace: COMPLETE_EXIT_GRACE,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_complete_grace(mut self, grace: Duration) -> Self {
+        self.complete_grace = grace;
+        self
     }
 
     /// Start one login. `provider` is a plugin id resolved by the shared catalog; the caller has
@@ -127,65 +138,77 @@ impl OAuthLogins {
         provider: &str,
         method: LoginMethod,
     ) -> Result<u64, String> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err("桌面管理器已关闭".into());
-        }
-        let mut slot = self
-            .slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Shutdown may have landed while this caller waited for the slot lock: never spawn a
-        // child that the app no longer knows about.
-        if self.closed.load(Ordering::Acquire) {
-            return Err("桌面管理器已关闭".into());
-        }
-        if slot.as_ref().is_some_and(|login| {
-            is_active_phase(
-                &login
+        let mut stale_process: Option<OwnedProcess> = None;
+        loop {
+            if let Some(process) = stale_process.take() {
+                let _ = process.finish(None, false);
+            }
+            if self.closed.load(Ordering::Acquire) {
+                return Err("桌面管理器已关闭".into());
+            }
+            let mut slot = self
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Shutdown may have landed while this caller waited for the slot lock: never spawn a
+            // child that the app no longer knows about.
+            if self.closed.load(Ordering::Acquire) {
+                return Err("桌面管理器已关闭".into());
+            }
+            if let Some(existing) = slot.as_ref() {
+                let mut prev = existing
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .state
-                    .phase,
-            )
-        }) {
-            return Err("已有浏览器登录正在进行".into());
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if is_active_phase(&prev.state.phase) {
+                    return Err("已有浏览器登录正在进行".into());
+                }
+                // Reap any leftover post-complete balance probe before starting a new login so
+                // two CLI login processes never race on shared cache/credential files.
+                if let Some(process) = prev.process.take() {
+                    stale_process = Some(process);
+                    drop(prev);
+                    drop(slot);
+                    continue;
+                }
+            }
+            let args = match method {
+                LoginMethod::OAuth => login_args(provider),
+                LoginMethod::Chrome => method_args(provider, LoginMethod::Chrome),
+            };
+            // X Chrome login checks TWITTER_COOKIES_PATH to report whether an env cookie path
+            // shadows the newly saved keys.json session; no other login receives env credentials.
+            let credentials: &[&str] = match (method, provider) {
+                (LoginMethod::Chrome, "twitter") => &["TWITTER_COOKIES_PATH"],
+                _ => &[],
+            };
+            let process = OwnedProcess::spawn(cli, &args, environment, credentials)
+                .map_err(|_| "无法启动 CLI")?;
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let login = Arc::new(Mutex::new(OAuthLogin {
+                state: OAuthLoginStatus {
+                    id,
+                    provider: provider.to_string(),
+                    phase: "starting".into(),
+                    url: None,
+                    user_code: None,
+                    message: None,
+                    needs_search_key: None,
+                    path_conflict: None,
+                },
+                method,
+                process: Some(process),
+                started: Instant::now(),
+                cursor: 0,
+                secrets: crate::redaction::secrets(environment),
+                environment: Some(environment.clone()),
+            }));
+            *slot = Some(login.clone());
+            drop(slot);
+            let opener = self.opener.clone();
+            let complete_grace = self.complete_grace;
+            thread::spawn(move || monitor(login, opener, complete_grace));
+            return Ok(id);
         }
-        let args = match method {
-            LoginMethod::OAuth => login_args(provider),
-            LoginMethod::Chrome => method_args(provider, LoginMethod::Chrome),
-        };
-        // X Chrome login checks TWITTER_COOKIES_PATH to report whether an env cookie path
-        // shadows the newly saved keys.json session; no other login receives env credentials.
-        let credentials: &[&str] = match (method, provider) {
-            (LoginMethod::Chrome, "twitter") => &["TWITTER_COOKIES_PATH"],
-            _ => &[],
-        };
-        let process = OwnedProcess::spawn(cli, &args, environment, credentials)
-            .map_err(|_| "无法启动 CLI")?;
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let login = Arc::new(Mutex::new(OAuthLogin {
-            state: OAuthLoginStatus {
-                id,
-                provider: provider.to_string(),
-                phase: "starting".into(),
-                url: None,
-                user_code: None,
-                message: None,
-                needs_search_key: None,
-                path_conflict: None,
-            },
-            method,
-            process: Some(process),
-            started: Instant::now(),
-            cursor: 0,
-            secrets: crate::redaction::secrets(environment),
-            environment: Some(environment.clone()),
-        }));
-        *slot = Some(login.clone());
-        drop(slot);
-        let opener = self.opener.clone();
-        thread::spawn(move || monitor(login, opener));
-        Ok(id)
     }
 
     pub(crate) fn poll(&self, id: u64) -> Result<OAuthLoginStatus, String> {
@@ -218,7 +241,13 @@ impl OAuthLogins {
             return Err("未知的登录".into());
         }
         if !is_active_phase(&run.state.phase) {
-            return Ok(run.state.clone());
+            let process = run.process.take();
+            let state = run.state.clone();
+            drop(run);
+            if let Some(process) = process {
+                let _ = process.finish(None, false);
+            }
+            return Ok(state);
         }
         run.state.phase = "cancelled".into();
         run.state.message = None;
@@ -555,11 +584,46 @@ fn apply_event(run: &mut OAuthLogin, event: LoginEvent, opener: &BrowserOpener) 
     }
 }
 
-fn monitor(login: Arc<Mutex<OAuthLogin>>, opener: BrowserOpener) {
+fn monitor(login: Arc<Mutex<OAuthLogin>>, opener: BrowserOpener, complete_grace: Duration) {
+    let mut complete_deadline: Option<Instant> = None;
     loop {
         let mut run = login.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if run.process.is_none() {
             break;
+        }
+        if let Some(deadline) = complete_deadline {
+            // Login already succeeded and saved credentials: allow the CLI to finish any
+            // post-complete work (e.g. Firecrawl balance probe) up to `complete_grace`, and never
+            // overwrite the completed state or its M07 metadata.
+            if Instant::now() >= deadline {
+                let process = run.process.take();
+                drop(run);
+                if let Some(process) = process {
+                    let _ = process.finish(None, false);
+                }
+                break;
+            }
+            match run.process.as_mut().expect("checked above").poll() {
+                Ok(Some(code)) => {
+                    let process = run.process.take().expect("checked above");
+                    drop(run);
+                    let _ = process.finish(Some(code), false);
+                    break;
+                }
+                Err(_) => {
+                    let process = run.process.take();
+                    drop(run);
+                    if let Some(process) = process {
+                        let _ = process.finish(None, false);
+                    }
+                    break;
+                }
+                Ok(None) => {
+                    drop(run);
+                    thread::sleep(POLL_INTERVAL);
+                    continue;
+                }
+            }
         }
         if run.started.elapsed() >= LOGIN_TIMEOUT {
             run.state.phase = "error".into();
@@ -597,6 +661,11 @@ fn monitor(login: Arc<Mutex<OAuthLogin>>, opener: BrowserOpener) {
             }
         }
         if terminal {
+            if run.state.phase == "complete" {
+                complete_deadline = Some(Instant::now() + complete_grace);
+                drop(run);
+                continue;
+            }
             let process = run.process.take();
             drop(run);
             if let Some(process) = process {
