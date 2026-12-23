@@ -1,6 +1,8 @@
-//! Boolean dashboard IPC over the existing owned CLI login sessions. Core owns Chrome/CDP and
-//! credential storage; native code retains only the provider's session id for polling/cancellation.
-use crate::{DesktopManager, OAuthLoginStatus};
+//! Structured dashboard IPC over the existing owned CLI login sessions. Core owns Chrome/CDP and
+//! credential storage; native code retains only the provider's session id for polling/cancellation
+//! and forwards scrubbed completion notices and path-conflict metadata to the UI.
+use crate::{DesktopManager, OAuthLoginStatus, RuntimeEnvironment};
+use serde::Serialize;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -10,15 +12,45 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "types.d.ts"))]
+pub struct DashboardLoginResult {
+    pub completed: bool,
+    /// True when a higher-priority cookie path shadows the newly saved Chrome session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub path_conflict: Option<bool>,
+    /// Secret-scrubbed completion note from the CLI, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub message: Option<String>,
+    /// Active X credential source after login: `env`, `settings`, or `keys_file`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub effective_source: Option<String>,
+}
+
+impl DashboardLoginResult {
+    fn cancelled() -> Self {
+        Self {
+            completed: false,
+            path_conflict: None,
+            message: None,
+            effective_source: None,
+        }
+    }
+}
+
 #[derive(Default)]
-pub(crate) struct DashboardLogins {
+pub struct DashboardLogins {
     sessions: Mutex<BTreeMap<String, u64>>,
     closed: AtomicBool,
 }
 
 impl DashboardLogins {
     // Both IPC callers run on blocking workers; the UI thread never waits on a CLI process.
-    pub(crate) fn login(&self, manager: &DesktopManager, provider: &str) -> Result<bool, String> {
+    pub fn login(&self, manager: &DesktopManager, provider: &str) -> Result<DashboardLoginResult, String> {
         let provider = crate::oauth_login::validate_chrome_provider(provider)?;
         let id = {
             let mut sessions = self
@@ -39,11 +71,11 @@ impl DashboardLogins {
         let result = loop {
             if self.closed.load(Ordering::Acquire) {
                 let _ = manager.oauth_login_cancel(id);
-                break Ok(false);
+                break Ok(DashboardLoginResult::cancelled());
             }
             match manager.oauth_login_poll(id) {
                 Ok(status) => {
-                    if let Some(result) = terminal_result(&status) {
+                    if let Some(result) = terminal_result(&status, &manager.environment) {
                         break result;
                     }
                 }
@@ -59,13 +91,13 @@ impl DashboardLogins {
             sessions.remove(&provider);
         }
         drop(sessions);
-        if result == Ok(true) {
+        if matches!(&result, Ok(outcome) if outcome.completed) {
             manager.invalidate_key_sources();
         }
         result
     }
 
-    pub(crate) fn cancel(&self, manager: &DesktopManager, provider: &str) -> Result<(), String> {
+    pub fn cancel(&self, manager: &DesktopManager, provider: &str) -> Result<(), String> {
         let provider = crate::oauth_login::validate_chrome_provider(provider)?;
         let sessions = self
             .sessions
@@ -77,17 +109,75 @@ impl DashboardLogins {
         Ok(())
     }
 
-    pub(crate) fn shutdown(&self) {
+    pub fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
         // Pollers exit/cancel their owned id. DesktopManager::shutdown also reaps the shared child.
     }
 }
 
-fn terminal_result(status: &OAuthLoginStatus) -> Option<Result<bool, String>> {
+#[derive(Debug, PartialEq, Eq)]
+enum TwitterSourceResolution {
+    Env,
+    Settings,
+    UnreadableConfig,
+    KeysFile,
+}
+
+fn resolve_twitter_source(environment: &RuntimeEnvironment) -> TwitterSourceResolution {
+    if environment.variables.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("TWITTER_COOKIES_PATH") && !value.trim().is_empty()
+    }) {
+        return TwitterSourceResolution::Env;
+    }
+    let settings = crate::settings::view(environment);
+    if settings
+        .twitter_cookies_path
+        .as_deref()
+        .is_some_and(|path| !path.trim().is_empty())
+    {
+        return TwitterSourceResolution::Settings;
+    }
+    if settings.status == "config_unreadable" {
+        return TwitterSourceResolution::UnreadableConfig;
+    }
+    TwitterSourceResolution::KeysFile
+}
+
+fn terminal_result(
+    status: &OAuthLoginStatus,
+    environment: &RuntimeEnvironment,
+) -> Option<Result<DashboardLoginResult, String>> {
     match status.phase.as_str() {
         "starting" | "waiting" => None,
-        "complete" => Some(Ok(true)),
-        "cancelled" => Some(Ok(false)),
+        "complete" => {
+            if status.provider == "twitter" {
+                let (path_conflict, effective_source) = match resolve_twitter_source(environment) {
+                    TwitterSourceResolution::Env => (Some(true), Some("env".into())),
+                    TwitterSourceResolution::Settings => (Some(true), Some("settings".into())),
+                    TwitterSourceResolution::UnreadableConfig => (Some(true), None),
+                    TwitterSourceResolution::KeysFile => {
+                        if status.path_conflict == Some(true) {
+                            (Some(true), None)
+                        } else {
+                            (Some(false), Some("keys_file".into()))
+                        }
+                    }
+                };
+                return Some(Ok(DashboardLoginResult {
+                    completed: true,
+                    path_conflict,
+                    message: status.message.clone(),
+                    effective_source,
+                }));
+            }
+            Some(Ok(DashboardLoginResult {
+                completed: true,
+                path_conflict: status.path_conflict,
+                message: status.message.clone(),
+                effective_source: None,
+            }))
+        }
+        "cancelled" => Some(Ok(DashboardLoginResult::cancelled())),
         "error" => Some(Err(status
             .message
             .clone()
@@ -117,22 +207,36 @@ mod tests {
             url: None,
             user_code: None,
             message: None,
+            needs_search_key: None,
+            path_conflict: None,
         }
     }
 
     #[test]
-    fn completion_and_cancellation_keep_the_boolean_contract() {
-        assert_eq!(terminal_result(&status("starting")), None);
-        assert_eq!(terminal_result(&status("waiting")), None);
-        assert_eq!(terminal_result(&status("complete")), Some(Ok(true)));
-        assert_eq!(terminal_result(&status("cancelled")), Some(Ok(false)));
+    fn completion_and_cancellation_preserve_structured_fields() {
+        let env = manager().environment;
+        assert_eq!(terminal_result(&status("starting"), &env), None);
+        assert_eq!(terminal_result(&status("waiting"), &env), None);
+        assert_eq!(
+            terminal_result(&status("complete"), &env),
+            Some(Ok(DashboardLoginResult {
+                completed: true,
+                path_conflict: None,
+                message: None,
+                effective_source: None,
+            }))
+        );
+        assert_eq!(
+            terminal_result(&status("cancelled"), &env),
+            Some(Ok(DashboardLoginResult::cancelled()))
+        );
         let mut error = status("error");
         error.message = Some("Chrome 连接授权被拒绝。".into());
         assert_eq!(
-            terminal_result(&error),
+            terminal_result(&error, &env),
             Some(Err("Chrome 连接授权被拒绝。".into()))
         );
-        assert!(terminal_result(&status("unknown")).unwrap().is_err());
+        assert!(terminal_result(&status("unknown"), &env).unwrap().is_err());
     }
 
     #[test]

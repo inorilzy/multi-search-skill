@@ -56,6 +56,7 @@ macro_rules! for_each_contract_type {
             contract::SearchOptions,
             contract::ExecutionStatus,
             contract::OAuthLoginStatus,
+            contract::DashboardLoginResult,
             contract::InstallPlan,
             contract::InstallStep,
             contract::InstallOutcome,

@@ -29,6 +29,15 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[ch]);
 
+const sanitizeLoginMessage = value => typeof value === 'string'
+  ? value
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/(^|[^a-z0-9_-])(auth_token|ct0|cookie|access_token|refresh_token|api_key|session_token|id_token|twid)=([^\s;,"')\]}。，；（）]+)/gi, '$1$2=[REDACTED]')
+    .replace(/(^|[^a-z0-9_-])(authorization|set-cookie|cookie):\s*(?:bearer\s+)?([^\s;,"')\]}。，；（）]+)/gi, '$1$2: [REDACTED]')
+    .replace(/(^|[^a-z0-9_-])(bearer)\s+([^\s;,"')\]}。，；（）]+)/gi, '$1$2 [REDACTED]')
+    .trim()
+  : '';
+
 /**
  * Mount the oauth login panel. The panel is omitted entirely for providers without an oauth
  * method or when the injected API predates the oauth commands.
@@ -94,9 +103,11 @@ export async function mountOAuthLogin(root, api, { source, label, pollInterval =
     status = next;
     const phase = next?.phase || 'idle';
     const active = ACTIVE_PHASES.has(phase);
+    const needsSearchKey = phase === 'complete' && next?.needs_search_key === true;
     section.dataset.phase = phase;
+    section.dataset.needsSearchKey = String(needsSearchKey);
     section.setAttribute('aria-busy', String(active));
-    statusNode.textContent = phase === 'complete' && next.needs_search_key
+    statusNode.textContent = needsSearchKey
       ? '登录完成。请为这个账号添加搜索 Key' : PHASE_TEXT[phase] || '尚未登录。';
     startButton.hidden = active;
     startButton.disabled = starting || active;
@@ -118,7 +129,8 @@ export async function mountOAuthLogin(root, api, { source, label, pollInterval =
         id = null;
         stopTimer();
         // A completed login can still carry a CLI notice, such as why no key was created.
-        if (next.message) errorSlot.textContent = next.message; else clearError();
+        const safeMessage = sanitizeLoginMessage(next.message);
+        if (safeMessage) errorSlot.textContent = safeMessage; else clearError();
         try {
           await onComplete?.(next);
         } catch (error) {
@@ -131,7 +143,7 @@ export async function mountOAuthLogin(root, api, { source, label, pollInterval =
         stopTimer();
         // The CLI's own message (already secret-scrubbed) is the diagnosis; showError
         // would replace a provider's English text with a generic line.
-        if (next.phase === 'error') errorSlot.textContent = next.message || '登录失败，请重试。';
+        if (next.phase === 'error') errorSlot.textContent = sanitizeLoginMessage(next.message) || '登录失败，请重试。';
         else clearError();
         return;
       }

@@ -117,6 +117,20 @@ value: string,
  */
 snapshot: string, };
 
+export type DashboardLoginResult = { completed: boolean, 
+/**
+ * True when a higher-priority cookie path shadows the newly saved Chrome session.
+ */
+path_conflict?: boolean, 
+/**
+ * Secret-scrubbed completion note from the CLI, when present.
+ */
+message?: string, 
+/**
+ * Active X credential source after login: `env`, `settings`, or `keys_file`.
+ */
+effective_source?: string, };
+
 export type Discovery = { 
 /**
  * One of `ready`, `missing`, `not_executable`, `version_failed`, `unavailable`, or a new value added later; UI must fall back to a raw string.
@@ -178,7 +192,15 @@ export type OAuthLoginStatus = { id: number, provider: string,
 /**
  * `starting`, `waiting`, `complete`, `error` or `cancelled`; UI must fall back to the raw string.
  */
-phase: string, url?: string, user_code?: string, message?: string, };
+phase: string, url?: string, user_code?: string, message?: string, 
+/**
+ * True when an OAuth login saved an account credential but the user still needs a search key.
+ */
+needs_search_key?: boolean, 
+/**
+ * True when a higher-priority cookie file path shadows the newly saved Chrome session.
+ */
+path_conflict?: boolean, };
 
 export type PathPlan = { 
 /**

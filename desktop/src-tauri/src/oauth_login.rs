@@ -45,6 +45,14 @@ pub struct OAuthLoginStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub message: Option<String>,
+    /// True when an OAuth login saved an account credential but the user still needs a search key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub needs_search_key: Option<bool>,
+    /// True when a higher-priority cookie file path shadows the newly saved Chrome session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub path_conflict: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +69,7 @@ struct OAuthLogin {
     /// Byte offset of the last complete stdout line already parsed.
     cursor: usize,
     secrets: Vec<String>,
+    environment: Option<RuntimeEnvironment>,
 }
 
 /// The id-counter and single-session slot live with `DesktopManager`, like the test-search
@@ -145,7 +154,13 @@ impl OAuthLogins {
             LoginMethod::OAuth => login_args(provider),
             LoginMethod::Chrome => method_args(provider, LoginMethod::Chrome),
         };
-        let process = OwnedProcess::spawn(cli, &args, environment, &[])
+        // X Chrome login checks TWITTER_COOKIES_PATH to report whether an env cookie path
+        // shadows the newly saved keys.json session; no other login receives env credentials.
+        let credentials: &[&str] = match (method, provider) {
+            (LoginMethod::Chrome, "twitter") => &["TWITTER_COOKIES_PATH"],
+            _ => &[],
+        };
+        let process = OwnedProcess::spawn(cli, &args, environment, credentials)
             .map_err(|_| "无法启动 CLI")?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let login = Arc::new(Mutex::new(OAuthLogin {
@@ -156,12 +171,15 @@ impl OAuthLogins {
                 url: None,
                 user_code: None,
                 message: None,
+                needs_search_key: None,
+                path_conflict: None,
             },
             method,
             process: Some(process),
             started: Instant::now(),
             cursor: 0,
             secrets: crate::redaction::secrets(environment),
+            environment: Some(environment.clone()),
         }));
         *slot = Some(login.clone());
         drop(slot);
@@ -204,6 +222,8 @@ impl OAuthLogins {
         }
         run.state.phase = "cancelled".into();
         run.state.message = None;
+        run.state.needs_search_key = None;
+        run.state.path_conflict = None;
         let process = run.process.take();
         drop(run);
         if let Some(process) = process {
@@ -300,7 +320,11 @@ pub(crate) fn validate_open_url(url: &str) -> Result<(), String> {
 enum LoginEvent {
     OpenUrl { url: String, user_code: Option<String> },
     Waiting,
-    Complete,
+    Complete {
+        message: Option<String>,
+        needs_search_key: Option<bool>,
+        path_conflict: Option<bool>,
+    },
     Error { message: String },
     /// Something the user should read that does not end the login (e.g. a key could not be created).
     Notice { message: String },
@@ -331,7 +355,11 @@ fn parse_event(line: &str) -> Result<Option<LoginEvent>, String> {
             }))
         }
         "waiting" => Ok(Some(LoginEvent::Waiting)),
-        "complete" => Ok(Some(LoginEvent::Complete)),
+        "complete" => Ok(Some(LoginEvent::Complete {
+            message: text("message"),
+            needs_search_key: value.get("needs_search_key").and_then(Value::as_bool),
+            path_conflict: value.get("path_conflict").and_then(Value::as_bool),
+        })),
         "notice" => Ok(text("message").map(|message| LoginEvent::Notice { message })),
         "error" => Ok(Some(LoginEvent::Error {
             message: text("message").unwrap_or_else(|| "登录失败。".into()),
@@ -343,6 +371,128 @@ fn parse_event(line: &str) -> Result<Option<LoginEvent>, String> {
 
 fn is_active_phase(phase: &str) -> bool {
     matches!(phase, "starting" | "waiting")
+}
+
+fn is_secret_delimiter(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\'' | ')' | ']' | '}' | '。' | '，' | '；' | '（' | '）')
+}
+
+fn is_boundary_before(text: &str, byte_index: usize) -> bool {
+    match text[..byte_index].chars().next_back() {
+        None => true,
+        Some(ch) => !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'),
+    }
+}
+
+fn skip_secret_value(text: &str, start: usize) -> usize {
+    for (offset, ch) in text[start..].char_indices() {
+        if is_secret_delimiter(ch) {
+            return start + offset;
+        }
+    }
+    text.len()
+}
+
+fn scrub_inline_secrets(text: &str) -> String {
+    const KV_KEYS: &[&str] = &[
+        "auth_token",
+        "ct0",
+        "cookie",
+        "access_token",
+        "refresh_token",
+        "api_key",
+        "session_token",
+        "id_token",
+        "twid",
+    ];
+    const HEADER_KEYS: &[&str] = &["authorization", "set-cookie", "cookie"];
+
+    let normalized: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let trimmed = normalized.trim();
+    let bytes = trimmed.as_bytes();
+    let mut out = String::with_capacity(trimmed.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if is_boundary_before(trimmed, i) {
+            let rest = &trimmed[i..];
+            if let Some(key) = KV_KEYS.iter().find(|key| {
+                rest.len() > key.len()
+                    && rest.is_char_boundary(key.len())
+                    && rest[..key.len()].eq_ignore_ascii_case(key)
+                    && rest.as_bytes()[key.len()] == b'='
+            }) {
+                let val_start = i + key.len() + 1;
+                let val_end = skip_secret_value(trimmed, val_start);
+                out.push_str(&trimmed[i..val_start]);
+                out.push_str("[REDACTED]");
+                i = val_end;
+                continue;
+            }
+            if let Some(header) = HEADER_KEYS.iter().find(|header| {
+                rest.len() > header.len()
+                    && rest.is_char_boundary(header.len())
+                    && rest[..header.len()].eq_ignore_ascii_case(header)
+                    && rest.as_bytes()[header.len()] == b':'
+            }) {
+                let mut val_start = i + header.len() + 1;
+                while val_start < bytes.len() && bytes[val_start] == b' ' {
+                    val_start += 1;
+                }
+                let mut val_end = skip_secret_value(trimmed, val_start);
+                if trimmed[val_start..val_end].eq_ignore_ascii_case("bearer")
+                    && val_end < bytes.len()
+                    && bytes[val_end] == b' '
+                {
+                    let mut tok_start = val_end;
+                    while tok_start < bytes.len() && bytes[tok_start] == b' ' {
+                        tok_start += 1;
+                    }
+                    val_end = skip_secret_value(trimmed, tok_start);
+                }
+                out.push_str(&trimmed[i..val_start]);
+                out.push_str("[REDACTED]");
+                i = val_end;
+                continue;
+            }
+            if rest.len() > 7
+                && rest.is_char_boundary(6)
+                && rest[..6].eq_ignore_ascii_case("bearer")
+                && rest.as_bytes()[6] == b' '
+            {
+                let mut tok_start = i + 6;
+                while tok_start < bytes.len() && bytes[tok_start] == b' ' {
+                    tok_start += 1;
+                }
+                let tok_end = skip_secret_value(trimmed, tok_start);
+                if tok_end > tok_start {
+                    out.push_str(&trimmed[i..tok_start]);
+                    out.push_str("[REDACTED]");
+                    i = tok_end;
+                    continue;
+                }
+            }
+        }
+        let ch = trimmed[i..].chars().next().expect("valid utf-8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn scrub_event_message(run: &OAuthLogin, message: &str) -> String {
+    // Refresh secrets from disk/env so credentials just persisted by the login child are scrubbed too.
+    let scrubbed = match &run.environment {
+        Some(environment) => {
+            let fresh = crate::redaction::secrets(environment);
+            let first = crate::redaction::scrub(message, &fresh);
+            crate::redaction::scrub(&first, &run.secrets)
+        }
+        None => crate::redaction::scrub(message, &run.secrets),
+    };
+    scrub_inline_secrets(&scrubbed)
 }
 
 /// Apply one parsed event. Returns true when it ends the session.
@@ -377,17 +527,29 @@ fn apply_event(run: &mut OAuthLogin, event: LoginEvent, opener: &BrowserOpener) 
             }
             false
         }
-        LoginEvent::Complete => {
+        LoginEvent::Complete {
+            message,
+            needs_search_key,
+            path_conflict,
+        } => {
             run.state.phase = "complete".into();
+            if let Some(message) = message {
+                let safe = scrub_event_message(run, &message);
+                if !safe.is_empty() {
+                    run.state.message = Some(safe);
+                }
+            }
+            run.state.needs_search_key = needs_search_key;
+            run.state.path_conflict = path_conflict;
             true
         }
         LoginEvent::Error { message } => {
             run.state.phase = "error".into();
-            run.state.message = Some(message);
+            run.state.message = Some(scrub_event_message(run, &message));
             true
         }
         LoginEvent::Notice { message } => {
-            run.state.message = Some(message);
+            run.state.message = Some(scrub_event_message(run, &message));
             false
         }
     }
@@ -563,8 +725,9 @@ mod tests {
     fn chrome_run() -> OAuthLogin {
         OAuthLogin {
             state: OAuthLoginStatus { id: 1, provider: "brave".into(), phase: "starting".into(),
-                url: None, user_code: None, message: None },
+                url: None, user_code: None, message: None, needs_search_key: None, path_conflict: None },
             method: LoginMethod::Chrome, process: None, started: Instant::now(), cursor: 0, secrets: vec![],
+            environment: None,
         }
     }
 
@@ -575,7 +738,11 @@ mod tests {
         assert!(!apply_event(&mut run, LoginEvent::Notice { message: "请允许 Chrome 连接。".into() }, &opener));
         assert!(!apply_event(&mut run, LoginEvent::Waiting, &opener));
         assert_eq!(run.state.phase, "waiting");
-        assert!(apply_event(&mut run, LoginEvent::Complete, &opener));
+        assert!(apply_event(&mut run, LoginEvent::Complete {
+            message: None,
+            needs_search_key: None,
+            path_conflict: None,
+        }, &opener));
         assert_eq!(run.state.phase, "complete");
         let mut unexpected = chrome_run();
         assert!(apply_event(&mut unexpected, LoginEvent::OpenUrl {
@@ -636,7 +803,14 @@ mod tests {
             Some(LoginEvent::Notice { message: "已登录，但自动创建搜索 Key 失败".into() })
         );
         assert_eq!(parse_event(r#"{"event":"notice"}"#).unwrap(), None, "an empty notice is ignored");
-        assert_eq!(parse_event(r#"{"event":"complete","credential":"firecrawl"}"#).unwrap(), Some(LoginEvent::Complete));
+        assert_eq!(
+            parse_event(r#"{"event":"complete","credential":"firecrawl"}"#).unwrap(),
+            Some(LoginEvent::Complete {
+                message: None,
+                needs_search_key: None,
+                path_conflict: None,
+            })
+        );
         assert_eq!(
             parse_event(r#"{"event":"error","error_kind":"provider","message":"授权被拒绝。"}"#)
                 .unwrap(),
