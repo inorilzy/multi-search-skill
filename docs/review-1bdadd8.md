@@ -12,7 +12,7 @@
 
 ## 处理状态跟踪
 
-本区独立于下方历史审查快照，用于记录各批次的实际处理与验收状态。第一批处理 P0，第二批按对话约定处理 M01、M02、M03、M12。其余项见本区末表。
+本区独立于下方历史审查快照，用于记录各批次的实际处理与验收状态。第一批处理 P0，第二批按对话约定处理 M01、M02、M03、M12，第三批自第二批已验收提交 `eefca6ee` 继续，处理 M04、M05、M07（M07a/b）、M08、M09（M09a/b）、M10（M10a/b）、M11（M11a/b/c）（排除 M06 及后续低优先级与待验证项）。其余项见本区末表。
 
 > **第一批阶段记录：** 三个 P0 修复及补充加固提交均已合入集成分支（基准 `b4ddeef` 至 `98013ae`，共 12 个代码/测试变更文件及本跟踪清单，未混入 M01–M12、L01–L07 或 V01–V07 的后续批次代码修改）。H01/H03 的 macOS 本机 Rust 单元及集成测试已完成复测通过（158/158），Windows/Linux 平台专项与真实宿主端到端仍未运行；独立最终验收尚未完成，本区**不预宣告最终验收通过**。
 
@@ -144,11 +144,55 @@ cargo test --offline --manifest-path desktop/src-tauri/Cargo.toml --no-default-f
 cargo test --offline --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features test-fixtures --test credentials --test accounts --test settings --quiet
 ```
 
-### 其余审查项跟踪（第二批未修）
+### 第三批修复跟踪（基准 `eefca6ee`）
+
+七项修复（覆盖 12 个子项：`M04`、`M05`、`M07a`、`M07b`、`M08`、`M09a`、`M09b`、`M10a`、`M10b`、`M11a`、`M11b`、`M11c`）已合入集成分支 `integration/multi-search-batch3-eefca6ee`（基准 `eefca6ee` 至 `2ef6550a`，排除 `M06`、低影响 `L01–L07` 及待验证项 `V01–V07`）。下表记录在 macOS arm64 上基于集成提交 `2ef6550a` 使用临时数据、合成凭据与假 CLI/桩服务的离线回归实测证据及未测边界；**第三批独立最终验收及前两批联合回归尚未完成，本区不提前声明终验通过**。
+
+| 编号 | 当前状态与提交 | 实际行为变更 | 回归测试位置与实测证据（基于 `2ef6550a`） | 边界与未测平台（`NOT_RUN`） |
+|---|---|---|---|---|
+| **M04** | 已合入集成分支，macOS 离线 Python 回归通过（待独立终验）；提交 `15de61a`（集成 `e01208b`） | `multi_search_mcp/src/providers/xkit.py` 新增 `resolve_twitter_cookies_path()` 并在 `load_twitter_cookies()` 与 `providers/xkit_session.py` 共用，统一展开显式 `~/…`（含 `PathLike`）及默认 `~/.mcp-twikit/cookies.json`，保留内联 Cookie 对象与空字典旁路；`state/runtime.py`、`state/keys.py`、`xkit_session.py` 对齐路径空白裁剪；`plugins/builtin/twitter.py` 共享 `_select_twitter_credential()` 给搜索与 H02 缓存快照。 | `tests/test_m04_twitter_cookie_paths.py` **7/7 通过**（Python 3.12 实测），覆盖 `config`、`TWITTER_COOKIES_PATH`、`keys.json`（含 `twitter_cookies` 别名）`~/…` 路径与 `cwd/~/…` 陷阱目录、轮换与删除、优先级、空白裁剪、默认路径、内联对象及 H02 单次读取 TOCTOU 快照。 | 仅 macOS arm64 离线合成 Cookie 与桩客户端；**Windows / Linux、真实 X 凭据、外部网络及 `~user` 跨用户路径未测（`NOT_RUN`）**。 |
+| **M05** | 已合入集成分支，macOS 离线 Rust 回归通过（待独立终验）；提交 `87e33de`（集成 `48c61da`） | `desktop/src-tauri/src/diagnostics.rs` 提取 `select_skill_cli(&CliStatus, bool)` 与 `CliDiscovery::skill_cli()`，`skill.rs` 新增 `SkillManager::check_skill_cli()`，供 `skill_plan`、`skill_status`、`skill_update` 共用：优先已就绪用户 PATH CLI；仅在无可读用户 PATH 注册后端且已验证受管 `execution` CLI 就绪时回退受管 CLI；保留版本/能力校验与 H01 非受管文件保护。 | macOS Rust 离线实测：`--lib` **73/73**（含 `diagnostics::tests::select_skill_cli_*` 5 项）、`--test linux_skill_install` **8/8**（含 `managed_cli::*` 5 项覆盖安装、状态、过期更新、PATH 优先与不兼容阻断）、`--test skill_manage` **25/25**（含 `missing_or_unmanaged_cli_blocks_plan_status_and_update_consistently` 及 H01 回归）。 | 当前在 macOS arm64 以 `UnsupportedPathStore` 模拟 Linux 不可读用户 PATH 后端并走 macOS 受管目录布局；**真实 Linux 宿主/文件系统（`~/.local/share/MultiSearch/cli`）、Windows 平台及真实 Tauri 宿主未测（`NOT_RUN`）**。 |
+| **M07a** | 已合入集成分支，macOS 离线 Rust 与 JS 回归通过（待独立终验）；提交 `d90d92b`（集成 `b4c4d31`） | `desktop/src-tauri/src/oauth_login.rs` 在 `OAuthLoginStatus` 与 `LoginEvent::Complete` 保留 `needs_search_key`、`path_conflict` 及脱敏 `message`（完成事件无 `message` 时保留前置 `notice`），发送前重读盘/环境秘密并脱敏内联凭据；`desktop/ui/oauth-login.js` 严格按 `phase === 'complete' && next?.needs_search_key === true` 显示搜索 Key 提醒并做内联脱敏兜底；同步更新 `payloads.js`、`types.d.ts`、`contract-map.d.ts`。 | macOS Rust 实测 `--test m07_login_events` **7/7**（含 Parallel 真实 JSONL `needs_search_key`、`false`/缺字段旧事件兼容与凭据脱敏）、`--test oauth_login` **7/7**、`--test ui_contract` **4/4**（`emit_types_d_ts` 默认 ignored）、`--lib` 含 `oauth_login::tests::*` 7 项；Node 24 运行 `desktop/tests/m07-login-events.test.js` **5/5 通过**；另见下方 `desktop-check` 全量 JS / `typecheck` / `emit_types_d_ts` 实测。 | 使用假 CLI JSONL 夹具与桩 DOM；**Windows / Linux、真实 Parallel OAuth 设备码授权及真实 Tauri WebView 宿主未测（`NOT_RUN`）**。 |
+| **M07b** | 已合入集成分支，macOS 离线 Rust 与 JS 回归通过（待独立终验）；提交 `d90d92b`（集成 `b4c4d31`） | `desktop/src-tauri/src/dashboard_login.rs` 与 `window.rs` 将 `dashboard_login` IPC 返回升级为结构化 `DashboardLoginResult`（`completed`、`path_conflict`、`message`、`effective_source`）；`oauth_login.rs` 仅对 `(Chrome, "twitter")` 转发 `TWITTER_COOKIES_PATH` 以检测环境路径冲突；`resolve_twitter_source()` 区分 `env`/`settings`/`keys_file` 及不可读配置；`api.js` 与 `desktop/ui/dashboard-login.js` 兼容旧布尔返回并展示路径冲突告警、脱敏说明与当前生效来源。 | macOS Rust 实测 `--test m07_login_events` **7/7**（覆盖无冲突 `keys_file`、`settings` 冲突、`TWITTER_COOKIES_PATH` 环境冲突及优先级与隔离、旧完成事件缺字段回退与脱敏）、`--lib` 含 `dashboard_login::tests::*` 3 项、`--test ui_contract` **4/4**；Node 24 运行 `desktop/tests/m07-login-events.test.js` **5/5 通过**；另见下方 `desktop-check` 全量 JS / `typecheck` / `emit_types_d_ts` 实测。 | 使用假 CLI、合成环境与桩 DOM；**Windows / Linux、真实 Chrome CDP 会话及真实 Tauri WebView 宿主未测（`NOT_RUN`）**。 |
+| **M08** | 已合入集成分支，macOS 离线 Rust 回归与 `desktop-check` UI 套件通过（待独立终验）；提交 `298ff9c`（集成 `d2f2b44`） | `desktop/src-tauri/src/execution.rs` 新增防溢出 `SearchTimeoutBudget` 与 `search_timeout_budget()`，按 CLI 配置优先级（`MULTI_SEARCH_CONFIG` > `config.sqlite` > 用户 JSON > 默认值）汇总 `search` + 已启用 `rrf_model` 重排（上限 60s）+ 抓取时限（默认 60s、上限 300s）+ 10s 启动开销，并以 600s 封顶；超时分支保留已收到的 `@@progress` 事件，保持及时取消与子进程组清理；`desktop/ui/diagnostics.js` 将标签明确为「搜索超时 / 秒」并增加多阶段总时限说明。 | macOS Rust 实测 `--lib` 含 `execution::m08_budget::*` **4/4**（配置优先级、阶段组合、数值溢出/极端值封顶、可控延迟通过/超时/取消），`--test execution` **25/25**（含 `m08_search_timeout::*` 3 项：合法多阶段超过旧 `timeout+10s` 存活、超预算超时清理、中途取消清理）。`desktop/tests/m08-diagnostics.test.js` 在无 `node_modules` 的工作树未直接运行，已由下方 `desktop-check` 隔离副本全量 JS 645/645（含实际 `happy-dom` 登录诊断 63 项）与 `typecheck` 实测覆盖。 | 使用可控延迟假 CLI 与受控子进程；**Windows Job Object 清理、Linux 宿主、真实慢网络及真实 Tauri WebView 宿主未测（`NOT_RUN`）**。 |
+| **M09a** | 已合入集成分支，macOS 离线 Python 回归通过（待独立终验）；提交 `50e6e14`（集成 `5a7b646`） | `multi_search_mcp/src/state/site_memory.py` 的 `SiteScraperMemory.reorder_backends()` 分别读取 `channel_row` 与旧版 `provider_row`：优先采用已置顶的 `channel_row`（通道显式重新置顶覆盖提供方优先级），否则继承已置顶的 `provider_row`；未置顶时合并两行有效冷却，普通通道历史行不再遮蔽旧版提供方置顶、优先级或冷却，保持「置顶优先于冷却」。 | `tests/test_m09_site_memory_and_call_stats.py` 中 `M09SiteMemoryMergeTests` **7/7 通过**（Python 3.12 实测），覆盖普通通道历史不遮蔽提供方置顶与冷却、重复通道抓取保留提供方置顶、通道重新置顶覆盖优先级、提供方优先级更新透传、通道独立冷却及置顶高于冷却。 | 仅 macOS arm64 离线临时 SQLite 验证；**Windows / Linux 及高并发真实抓取未测（`NOT_RUN`）**。 |
+| **M09b** | 已合入集成分支，macOS 离线 Python 回归通过（待独立终验）；提交 `50e6e14`（集成 `5a7b646`） | `multi_search_mcp/src/scrape/scrape.py` 用内部 `_LOCAL_SKIP_KEY` 标记发请求前的本地跳过（Jina 匿名冷却、Firecrawl 已配置但无可用 Key、零预算 deadline/耗尽），在 `_scrape_with_context()` 与 `_log_attempt()` 保留错误诊断和 debug 日志（`status="skipped"`），但 `record_usage=False` 不再计入 `usage.sqlite` 调用与失败统计；已发请求后再遇本地跳过时仍正常计数。 | `tests/test_m09_site_memory_and_call_stats.py` 中 `M09LocalSkipCallStatsTests` **11/11 通过**（Python 3.12 实测），覆盖 Jina 匿名冷却、Firecrawl 无可用 Key、deadline/reserve 跳过、回退到下一实际后端、旧版 `jina` 冷却与 Key 重试、实际成功/失败正常计数、状态关闭不写库及与 M02 缓存隔离共存。 | 仅离线桩抓取器验证本机统计；**不代表真实服务商计费，Windows / Linux 及真实网络未测（`NOT_RUN`）**。 |
+| **M10a** | 已合入集成分支，macOS 离线 Rust 回归通过（待独立终验）；提交 `3c8bf4a`（集成 `2ef6550`） | `desktop/src-tauri/src/balance.rs` 新增 `credentials_for()` 按 catalog 插件声明的 `web`+`balance_only` 能力推导最小凭据集，`balance.rs` 与 `usage.rs` 仅向匹配的 Brave/Exa 或全量刷新子进程传递 `BRAVE_DASHBOARD_COOKIE` / `EXA_DASHBOARD_COOKIE`（隔离无关服务商 Key 及 `TWITTER_COOKIES_PATH`）；`process.rs` 的 `ENV_SECRET_MARKERS` 新增 `"COOKIE"` 阻止控制台 Cookie 跨基础环境泄露并纳入输出脱敏。 | macOS Rust 实测 `--test execution`（含 `m10_credentials::m10a_balance_*`、`m10a_usage_*`、`m10_dashboard_cookies_never_cross_base_env_and_are_redacted_if_echoed` 3 项）、`--test balance` **6/6**、`--test usage` **14/14**、`--lib` 含 `process::tests::*` 6 项。 | 使用合成环境变量与假 CLI 验证；**Windows / Linux、真实 Brave/Exa 控制台会话及真实 Tauri 宿主未测（`NOT_RUN`）**。 |
+| **M10b** | 已合入集成分支，macOS 离线 Rust 回归通过（待独立终验）；提交 `3c8bf4a`（集成 `2ef6550`） | `desktop/src-tauri/src/execution.rs` 将 `TWITTER_COOKIES_PATH` 纳入 `FETCH_CREDENTIALS`，按 `SearchTimeoutBudget.fetch_secs > 0`（正文抓取启用）门控抓取凭据下传：非 Twitter 搜索源在启用正文抓取时获得 `TWITTER_COOKIES_PATH` 以支持跨源 X 帖子正文抓取；`scrape_timeout=0` 禁用抓取时不传 `FETCH_CREDENTIALS`（仅当 `twitter` 被选为搜索源时保留其搜索凭据），无关凭据保持隔离。 | macOS Rust 实测 `--test execution`（含 `m10_credentials::m10b_non_twitter_search_passes_twitter_cookies_path_only_when_body_fetch_is_enabled` 及原有 18 项）、`--test test_search_credentials` **5/5**。 | 使用合成环境变量与假 CLI 验证；**Windows / Linux、真实跨源 X 抓取及真实 Tauri 宿主未测（`NOT_RUN`）**。 |
+| **M11a** | 已合入集成分支，macOS 离线 Python 回归通过（待独立终验）；提交 `8270129`（集成 `7d8842e`） | `multi_search_mcp/src/plugins/login.py` 在 `login(method="api")` 入口先校验 `output_format in {None, "json", "human", "markdown", "text"}`，对 `--format jsonl` 等不支持格式在账号查找、读取 stdin、写入 `keys.json` 及余额探测前即抛出 `LoginError`（CLI 退出码 2，无持久化或网络副作用）。 | `tests/test_m11_cli_login_config_errors.py` 中 `M11aApiLoginFormatTests` **3/3 通过**（Python 3.12 实测），含真实 CLI 子进程验证不创建/不改动已有及损坏 `keys.json`、不读 stdin、不探测余额，且保留常规 `json`/`human`/`markdown`/`text` 输出。 | 仅 macOS arm64 离线临时目录验证；**Windows / Linux 终端交互与真实余额探测未测（`NOT_RUN`）**。 |
+| **M11b** | 已合入集成分支，macOS 离线 Python 回归通过（待独立终验）；提交 `8270129`（集成 `7d8842e`） | `multi_search_mcp/cli.py` 新增 `_is_streaming_login()` 与 `_emit_streaming_login_error()`，顶层异常处理对流式登录（`oauth`/`chrome`）或 `--format jsonl` 改走事件发射器输出结构化 `{"event":"error","error_kind":...,"message":...}`（退出码 1），不再调用 `_write_payload` 二次抛错；`plugins/login.py` 为 `chrome` 登录补充与 `oauth` 对齐的存储/中断/未知异常兜底与脱敏。 | `tests/test_m11_cli_login_config_errors.py` 中 `M11bStreamingLoginErrorTests` **6/6 通过**（Python 3.12 实测），覆盖 CLI 边界未转换异常（`jsonl`/`text`）、Chrome 未预期异常、Firecrawl OAuth 损坏 `keys.json`/写入失败/正常完成、真实 CLI 子进程损坏 `oauth.json` 输出可解析 JSONL 错误及普通 API 登录错误回归。 | 使用合成损坏存储与受控写入失败；**Windows / Linux、真实 OAuth/Chrome 浏览器与外部网络未测（`NOT_RUN`）**。 |
+| **M11c** | 已合入集成分支，macOS 离线 Python 回归通过（待独立终验）；提交 `8270129`（集成 `7d8842e`） | `multi_search_mcp/src/support/config.py` 的 `config_list()` 与 `config_bool()` 不再把原始 `{value!r}` 拼入 `ConfigError`，改为仅报告字段名、期望类型及实际类型名（含列表非字符串元素类型），防止 `disabled_sources` 等字段误填未标记密钥时向 stdout、stderr 与调试日志回显原值。 | `tests/test_m11_cli_login_config_errors.py` 中 `M11cConfigListAndBoolSafeErrorTests` **2/2 通过**（Python 3.12 实测），验证 `config_list`/`config_bool` 错误不含用户原值，且真实 CLI 子进程执行 `routes` 时合成标记不出现在 stdout、stderr、`--debug-log` 及 `~/.multi-search/logs/runs/*.jsonl`。 | 仅 macOS arm64 离线合成配置与临时日志目录验证；**Windows / Linux 平台未测（`NOT_RUN`）**。 |
+
+- **桌面前端与类型契约补充实测（`desktop-check`，基于集成提交 `2ef6550a`）：** 使用临时 `pnpm` 安装 `npm@11`，在隔离副本按锁文件执行 `npm ci --ignore-scripts`，在 Node 24 与 Python 3.12 前置 `PATH` 下运行桌面 JS 套件 **645/645 通过**（含实际 `happy-dom` 登录与诊断用例 63 项）、`typecheck` 通过；Rust `--test ui_contract` **4/4 通过**，另独立运行 `emit_types_d_ts` 生成结果与提交一致。**未测边界**：未在真实 WebView / Tauri 桌面窗口宿主运行（`NOT_RUN`）。
+- **文档同步检查（基于 `2ef6550a` + 本跟踪更新）：** `tests/test_docs_sync.py` **13/13 通过**，`scripts/check_glossary_paths.py` 通过。
+
+#### 第三批离线复测命令（仓库根目录）
+
+```sh
+# Python（M04 / M09 / M11 + 文档同步）
+python3 -B -m unittest tests.test_m04_twitter_cookie_paths tests.test_m09_site_memory_and_call_stats tests.test_m11_cli_login_config_errors -v
+python3 -B -m unittest tests.test_docs_sync -v
+python3 -B scripts/check_glossary_paths.py
+
+# Rust（M05 / M07 / M08 / M10；确保 ~/.cargo/bin 与 Python 3.12 `python` 在 PATH 中）
+cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml \
+  --no-default-features --features test-fixtures,ts \
+  --lib --test linux_skill_install --test skill_manage \
+  --test m07_login_events --test execution --test ui_contract \
+  --test balance --test usage --test oauth_login --test test_search_credentials
+
+# 桌面 JS（无依赖单测可直接用 Node 运行；完整 happy-dom 与 typecheck 需按锁安装 desktop 依赖）
+node --test desktop/tests/m07-login-events.test.js
+# 在已按锁执行 `npm ci --ignore-scripts` 的 desktop 目录中：
+npm --prefix desktop test
+npm --prefix desktop run typecheck
+```
+
+### 其余审查项跟踪（前三批未修）
 
 | 分类 | 包含编号与子项 | 当前状态 | 说明 |
 |---|---|---|---|
-| **中影响（M04–M11）** | M04、M05、M06（M06a、M06b、M06c）、M07（M07a、M07b）、M08、M09（M09a、M09b）、M10（M10a、M10b）、M11（M11a、M11b、M11c） | 仅记录（暂不修改） | 留待后续批次处理 |
+| **中影响（M06）** | M06（M06a、M06b、M06c） | 仅记录（第三批明确排除，暂不修改） | Windows 签名发布与权限配置，留待后续批次处理 |
 | **低影响与维护（L01–L07）** | L01（L01a、L01b）、L02、L03（L03a、L03b）、L04、L05、L06（L06a、L06b、L06c、L06d、L06e、L06f、L06g、L06h）、L07 | 仅记录（暂不修改） | 留待后续批次处理 |
 | **待验证风险（V01–V07）** | V01（V01a、V01b）、V02、V03（V03a、V03b）、V04、V05、V06、V07 | 仅记录（待专项验证） | 尚缺运行证据，本轮不改代码 |
 | **排除项与分歧裁决（E01–E08）** | E01、E02、E03、E04、E05、E06、E07、E08 | 已归档（不作缺陷处理） | 保留裁决与范围澄清依据 |
