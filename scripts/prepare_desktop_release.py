@@ -9,8 +9,10 @@ import re
 import shutil
 import subprocess
 import sys
-import tomllib
 import urllib.request
+
+if sys.version_info >= (3, 11):
+    import tomllib
 
 from build_inputs import load_lock, lock_target, sha256_file, strip_signing_env, verify_file
 
@@ -85,17 +87,34 @@ def resolve_windows_signature_requirement(environ=None, *, cli_required: bool | 
     )
 
 
+def _manifest_version(path: Path, section: str) -> str:
+    text = path.read_text(encoding="utf-8")
+    if sys.version_info >= (3, 11):
+        return tomllib.loads(text)[section]["version"]
+    # Python 3.10 has no tomllib. Accept only the literal version declarations
+    # used by our two manifests, never a dependency's version.
+    active = False
+    versions = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            active = line == f"[{section}]"
+        elif active and (match := re.fullmatch(r'version\s*=\s*"([0-9.]+)"', line)):
+            versions.append(match[1])
+    if len(versions) != 1:
+        raise SystemExit(f"missing or ambiguous version in {path.name}")
+    return versions[0]
+
+
 def _repo_version(root: Path) -> str:
-    version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    version = _manifest_version(root / "pyproject.toml", "project")
     if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
         raise SystemExit(f"invalid project version in pyproject.toml: {version!r}")
     for rel in ("desktop/package.json", "desktop/src-tauri/tauri.conf.json"):
         actual = json.loads((root / rel).read_text(encoding="utf-8"))["version"]
         if actual != version:
             raise SystemExit(f"version mismatch in {rel}")
-    cargo_version = tomllib.loads(
-        (root / "desktop/src-tauri/Cargo.toml").read_text(encoding="utf-8")
-    )["package"]["version"]
+    cargo_version = _manifest_version(root / "desktop/src-tauri/Cargo.toml", "package")
     if cargo_version != version:
         raise SystemExit("Cargo package version differs from project version")
     return version

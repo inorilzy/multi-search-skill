@@ -252,7 +252,7 @@ class DirectFetchRedactionTests(_V03bTestCase):
         ):
             code, stdout, stderr = self.run_cli(["fetch", "--url", "https://x.com/i/status/1", "--no-state"])
         self.assertEqual(code, 1)
-        self.assertIn(cookie_path, stdout)
+        self.assertIn(cookie_path, json.loads(stdout)["error"])
         self.assertIn(cookie_path, stderr)
 
         self.write_keys({"twitter": {"auth_token": inline_auth, "ct0": inline_ct0}})

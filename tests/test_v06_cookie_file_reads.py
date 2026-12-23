@@ -167,7 +167,7 @@ class V06CookieFileReadTests(unittest.TestCase):
             self.assertEqual(loaded["auth_token"], "synth-other-auth")
             status = twitter_session_status({"twitter_cookies_path": " ~/cookies.json "})
             self.assertEqual(status["status"], "unverified")
-            self.assertEqual(status["path_display"], "~/cookies.json")
+            self.assertEqual(status["path_display"], str(Path("~") / "cookies.json"))
 
         # Empty USERPROFILE falls back to HOME.
         with mock.patch.dict(os.environ, {"USERPROFILE": "", "HOME": str(self.home)}):

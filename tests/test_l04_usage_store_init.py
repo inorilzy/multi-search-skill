@@ -131,7 +131,7 @@ class UsageStoreL04Tests(unittest.TestCase):
         self.assertEqual(leftovers, [])
 
     def test_interrupted_initialization_before_publish_recovers_on_next_write(self) -> None:
-        with mock.patch.object(usage_store.os, "link", side_effect=RuntimeError("interrupted")):
+        with mock.patch.object(usage_store, "_publish_database", side_effect=RuntimeError("interrupted")):
             with self.assertLogs(LOGGER, level="DEBUG") as logs:
                 usage_store.record_call("tavily", "search", path=self.path, now=NOW)
             self.assertEqual(logs.output, [f"DEBUG:{LOGGER}:failed to write usage data"])
@@ -249,7 +249,7 @@ class UsageStoreL04Tests(unittest.TestCase):
         # Simulate a leftover temp file from a hard-killed initializer.
         stale = self.home / f".{self.path.name}.stale.tmp"
         stale.write_bytes(b"partial init")
-        real_link = os.link
+        publish = usage_store._publish_database
 
         def observing_link(src, dst):
             # Before publish, concurrent reader sees empty clean snapshot, never unreadable.
@@ -257,9 +257,9 @@ class UsageStoreL04Tests(unittest.TestCase):
                 usage_store.read_usage(path=self.path, now=NOW),
                 usage_store.UsageSnapshot(),
             )
-            return real_link(src, dst)
+            return publish(src, dst)
 
-        with mock.patch.object(usage_store.os, "link", side_effect=observing_link):
+        with mock.patch.object(usage_store, "_publish_database", side_effect=observing_link):
             usage_store.record_call("tavily", "search", path=self.path, now=NOW)
         snapshot = usage_store.read_usage(path=self.path, now=NOW)
         self.assertIsNone(snapshot.usage_error)
@@ -268,20 +268,20 @@ class UsageStoreL04Tests(unittest.TestCase):
 
     def test_corrupt_file_appearing_during_init_is_never_overwritten(self) -> None:
         corrupt = b"corrupt database payload"
-        real_link = os.link
+        publish = usage_store._publish_database
 
         def racing_corrupt_link(src, dst):
             Path(dst).write_bytes(corrupt)
-            return real_link(src, dst)
+            return publish(src, dst)
 
-        with mock.patch.object(usage_store.os, "link", side_effect=racing_corrupt_link):
+        with mock.patch.object(usage_store, "_publish_database", side_effect=racing_corrupt_link):
             with self.assertLogs(LOGGER, level="DEBUG"):
                 usage_store.record_call("tavily", "search", path=self.path, now=NOW)
         self.assertEqual(self.path.read_bytes(), corrupt)
         self.assertEqual(list(self.home.iterdir()), [self.path])
 
-    def test_unsupported_hardlink_fails_gracefully_without_creating_target(self) -> None:
-        with mock.patch.object(usage_store.os, "link", side_effect=OSError("not supported")):
+    def test_unsupported_publication_fails_gracefully_without_creating_target(self) -> None:
+        with mock.patch.object(usage_store, "_publish_database", side_effect=OSError("not supported")):
             with self.assertLogs(LOGGER, level="DEBUG") as logs:
                 usage_store.record_call("tavily", "search", path=self.path, now=NOW)
             self.assertEqual(logs.output, [f"DEBUG:{LOGGER}:failed to write usage data"])

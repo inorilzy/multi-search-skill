@@ -41,6 +41,7 @@ class SiteKeyContractTests(unittest.TestCase):
         self.assertEqual(site_key("https://[2001:0db8:0000::1]:8443/p"), expected)
         self.assertEqual(normalize_site_key("::1"), "::1")
         self.assertEqual(normalize_site_key("::ffff:192.0.2.1"), "::ffff:192.0.2.1")
+        self.assertEqual(normalize_site_key("::ffff:c000:201"), "::ffff:192.0.2.1")
 
     def test_underscore_host_matches_url_security_contract(self):
         for host in ("sub_domain.example.com", "_dmarc.example.com"):

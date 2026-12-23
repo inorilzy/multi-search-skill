@@ -39,6 +39,9 @@ def _canonical_ipv6(value: str) -> str | None:
         return None
     if address.scope_id is not None:
         return None
+    # Older Python releases use hex for the last two mapped IPv6 groups.
+    if address.ipv4_mapped is not None:
+        return f"::ffff:{address.ipv4_mapped}"
     return address.compressed
 
 
