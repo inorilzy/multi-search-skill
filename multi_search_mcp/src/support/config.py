@@ -254,7 +254,8 @@ def config_bool(config: dict, key: str, default: bool = False) -> bool:
     value = config.get(key)
     if isinstance(value, bool):
         return value
-    raise ConfigError(f"{key} requires a boolean value, got {value!r}")
+    # Do not echo the value: a misconfigured field may contain a pasted secret.
+    raise ConfigError(f"{key} requires a boolean value (got {type(value).__name__})")
 
 
 def config_str(config: dict, key: str) -> str:
@@ -276,6 +277,10 @@ def config_list(config: dict, key: str) -> list[str]:
     if isinstance(value, list):
         bad = [v for v in value if not isinstance(v, str)]
         if bad:
-            raise ConfigError(f"{key} requires a list of strings, got {value!r}")
+            # Do not echo the list or its items: a misconfigured field may contain pasted secrets.
+            raise ConfigError(
+                f"{key} requires a list of strings (contains non-string item of type {type(bad[0]).__name__})"
+            )
         return [v for v in value if v]
-    raise ConfigError(f"{key} requires a list of strings, got {value!r}")
+    # Do not echo the value: a misconfigured field may contain a pasted secret.
+    raise ConfigError(f"{key} requires a list of strings (got {type(value).__name__})")
