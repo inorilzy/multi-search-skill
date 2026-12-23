@@ -1,11 +1,13 @@
 use crate::diagnostics::CliDiscovery;
 use crate::install::InstallManager;
 use crate::{process::OwnedProcess, provider, RuntimeEnvironment};
+use rusqlite::OptionalExtension;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc as StdArc;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::{
+    path::PathBuf,
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -93,6 +95,219 @@ pub(crate) const PROGRESS_PREFIX: &str = "@@progress ";
 /// Mirrors the CLI's own cap so a misbehaving child cannot grow the poll payload without bound.
 const PROGRESS_LIMIT: usize = 2_000;
 
+/// Default body-fetch stage timeout in `multi_search_mcp/src/search_web.py` (`scrape_timeout`).
+const DEFAULT_SCRAPE_TIMEOUT_SECS: u64 = 60;
+/// Cap on config-supplied `scrape_timeout` so an oversized setting keeps the watchdog bounded.
+const MAX_SCRAPE_TIMEOUT_SECS: u64 = 300;
+/// Default model-rerank stage timeout in `multi_search_mcp/src/search/rerank.py`.
+const DEFAULT_RERANK_TIMEOUT_SECS: u64 = 10;
+/// Headroom for CLI process startup, config/keys loading, RRF fusion, and JSON output.
+const STARTUP_OVERHEAD_SECS: u64 = 10;
+/// Hard ceiling for the desktop search watchdog across all CLI stages combined.
+const MAX_SEARCH_EXECUTION_TIMEOUT_SECS: u64 = 600;
+
+/// Calibrated desktop watchdog budget for `multi-search search` (search + optional rerank +
+/// body fetch + startup/teardown headroom), bounded against numeric overflow and runaway configs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SearchTimeoutBudget {
+    pub(crate) search_secs: u64,
+    pub(crate) rerank_secs: u64,
+    pub(crate) fetch_secs: u64,
+    pub(crate) overhead_secs: u64,
+    pub(crate) total_secs: u64,
+}
+
+impl SearchTimeoutBudget {
+    pub(crate) fn compute(search_timeout: u32, rerank_timeout: u64, fetch_timeout: u64) -> Self {
+        let search_secs = u64::from(search_timeout);
+        let rerank_secs = rerank_timeout.min(u64::from(crate::settings::RANKING_RERANK_TIMEOUT_MAX));
+        let fetch_secs = fetch_timeout.min(MAX_SCRAPE_TIMEOUT_SECS);
+        let overhead_secs = STARTUP_OVERHEAD_SECS;
+        let total_secs = search_secs
+            .saturating_add(rerank_secs)
+            .saturating_add(fetch_secs)
+            .saturating_add(overhead_secs)
+            .min(MAX_SEARCH_EXECUTION_TIMEOUT_SECS);
+        Self {
+            search_secs,
+            rerank_secs,
+            fetch_secs,
+            overhead_secs,
+            total_secs,
+        }
+    }
+
+    pub(crate) fn duration(self) -> Duration {
+        Duration::from_secs(self.total_secs)
+    }
+}
+
+fn expand_tilde(raw: &str, environment: &RuntimeEnvironment) -> PathBuf {
+    if raw == "~" {
+        if let Some(home) = crate::config_db::home_directory(&environment.variables) {
+            return home;
+        }
+    } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        if let Some(home) = crate::config_db::home_directory(&environment.variables) {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(raw)
+}
+
+fn read_json_object_file(path: &std::path::Path) -> Option<Map<String, Value>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = text.trim_start_matches('\u{feff}');
+    match serde_json::from_str::<Value>(text).ok()? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+/// Read the active CLI config object following `multi_search_mcp/src/support/config.py` precedence:
+/// 1. `MULTI_SEARCH_CONFIG` explicit JSON file,
+/// 2. `config.sqlite` (`settings` row, if already present — never creating a new DB),
+/// 3. `~/.multi-search/multi-search-config.json` user JSON config,
+/// 4. empty object (CLI defaults).
+fn effective_cli_config(environment: &RuntimeEnvironment) -> Map<String, Value> {
+    if let Some(env_path) = environment
+        .variables
+        .get(crate::settings::CLI_CONFIG_ENV)
+        .filter(|value| !value.is_empty())
+    {
+        return read_json_object_file(&expand_tilde(env_path, environment)).unwrap_or_default();
+    }
+    if let Some(db_path) = crate::config_db::path(&environment.variables) {
+        if db_path.exists() {
+            if let Ok(connection) = crate::config_db::open(&db_path) {
+                let row: Option<String> = connection
+                    .query_row("SELECT data FROM settings WHERE id=1", [], |r| r.get(0))
+                    .optional()
+                    .ok()
+                    .flatten();
+                if let Some(text) = row {
+                    return match serde_json::from_str::<Value>(&text) {
+                        Ok(Value::Object(map)) => map,
+                        _ => Map::new(),
+                    };
+                }
+            } else {
+                // An unreadable database fails closed in the CLI; do not fall through to JSON.
+                return Map::new();
+            }
+        }
+    }
+    if let Some(user_path) = crate::settings::user_config_path(environment) {
+        if user_path.exists() {
+            return read_json_object_file(&user_path).unwrap_or_default();
+        }
+    }
+    Map::new()
+}
+
+/// Mirror `RerankPolicy.from_config` (`multi_search_mcp/src/search/rerank.py`):
+/// only a valid enabled `rrf_model` block incurs a rerank stage timeout.
+fn configured_rerank_timeout(config: &Map<String, Value>) -> u64 {
+    let Some(ranking) = config.get("ranking").and_then(Value::as_object) else {
+        return 0;
+    };
+    if ranking.get("mode").and_then(Value::as_str) != Some("rrf_model") {
+        return 0;
+    }
+    let has_base_url = ranking
+        .get("base_url")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty() && s == s.trim() && (s.starts_with("http://") || s.starts_with("https://")));
+    let has_model = ranking
+        .get("model")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty() && s == s.trim());
+    if !has_base_url || !has_model {
+        return 0;
+    }
+    match ranking.get("rerank_timeout") {
+        None => DEFAULT_RERANK_TIMEOUT_SECS,
+        Some(Value::Number(number)) => {
+            let Some(seconds) = number.as_f64() else {
+                return 0;
+            };
+            let min = f64::from(crate::settings::RANKING_RERANK_TIMEOUT_MIN);
+            let max = f64::from(crate::settings::RANKING_RERANK_TIMEOUT_MAX);
+            if seconds.is_finite() && (min..=max).contains(&seconds) {
+                seconds.ceil() as u64
+            } else {
+                0
+            }
+        }
+        Some(_) => 0,
+    }
+}
+
+/// Mirror `resolve_nonnegative(None, config, "scrape_timeout", 60)` (`search_web.py:86`)
+/// with an upper cap so a huge configured integer stays bounded.
+fn configured_scrape_timeout(config: &Map<String, Value>) -> u64 {
+    match config.get("scrape_timeout") {
+        None | Some(Value::Null) => DEFAULT_SCRAPE_TIMEOUT_SECS,
+        Some(Value::Number(number)) => {
+            if let Some(u) = number.as_u64() {
+                u.min(MAX_SCRAPE_TIMEOUT_SECS)
+            } else if let Some(i) = number.as_i64() {
+                if i <= 0 {
+                    0
+                } else {
+                    (i as u64).min(MAX_SCRAPE_TIMEOUT_SECS)
+                }
+            } else if let Some(f) = number.as_f64() {
+                if !f.is_finite() || f <= 0.0 {
+                    0
+                } else {
+                    f.min(MAX_SCRAPE_TIMEOUT_SECS as f64).ceil() as u64
+                }
+            } else if number.to_string().starts_with('-') {
+                0
+            } else {
+                MAX_SCRAPE_TIMEOUT_SECS
+            }
+        }
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if let Ok(value) = trimmed.parse::<i128>() {
+                if value <= 0 {
+                    0
+                } else {
+                    (value as u64).min(MAX_SCRAPE_TIMEOUT_SECS)
+                }
+            } else {
+                let digits = trimmed
+                    .strip_prefix('+')
+                    .or_else(|| trimmed.strip_prefix('-'))
+                    .unwrap_or(trimmed);
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    if trimmed.starts_with('-') {
+                        0
+                    } else {
+                        MAX_SCRAPE_TIMEOUT_SECS
+                    }
+                } else {
+                    0
+                }
+            }
+        }
+        Some(Value::Bool(flag)) => u64::from(*flag),
+        Some(_) => 0,
+    }
+}
+
+pub(crate) fn search_timeout_budget(
+    search_timeout: u32,
+    environment: &RuntimeEnvironment,
+) -> SearchTimeoutBudget {
+    let config = effective_cli_config(environment);
+    let rerank_secs = configured_rerank_timeout(&config);
+    let fetch_secs = configured_scrape_timeout(&config);
+    SearchTimeoutBudget::compute(search_timeout, rerank_secs, fetch_secs)
+}
+
 /// Parse progress events out of stderr lines. Every other line is returned as ordinary stderr.
 pub(crate) fn split_progress(lines: &[String], secrets: &[String]) -> (Vec<Value>, Vec<String>) {
     let mut events = Vec::new();
@@ -174,7 +389,24 @@ pub(crate) struct ExecutionManager<'a> {
 }
 
 impl ExecutionManager<'_> {
-    pub fn start_search(&self, mut options: SearchOptions) -> Result<u64, String> {
+    pub fn start_search(&self, options: SearchOptions) -> Result<u64, String> {
+        self.start_search_inner(options, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_search_with_timeout(
+        &self,
+        options: SearchOptions,
+        timeout: Duration,
+    ) -> Result<u64, String> {
+        self.start_search_inner(options, Some(timeout))
+    }
+
+    fn start_search_inner(
+        &self,
+        mut options: SearchOptions,
+        timeout_override: Option<Duration>,
+    ) -> Result<u64, String> {
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return Err("桌面管理器已关闭".into());
         }
@@ -242,6 +474,8 @@ impl ExecutionManager<'_> {
         }
         args.push("--".into());
         args.push(options.query);
+        let execution_timeout = timeout_override
+            .unwrap_or_else(|| search_timeout_budget(options.timeout, self.environment).duration());
         let process = OwnedProcess::spawn(&cli, &args, &self.environment, &credential_names)
             .map_err(|_| "无法启动 CLI")?;
         let execution = Arc::new(Mutex::new(Execution {
@@ -255,7 +489,7 @@ impl ExecutionManager<'_> {
             },
             process: Some(process),
             started: Instant::now(),
-            timeout: Duration::from_secs((options.timeout + 10) as u64),
+            timeout: execution_timeout,
             secrets: crate::redaction::secrets(&self.environment),
             stderr_cursor: 0,
         }));
@@ -290,6 +524,11 @@ impl ExecutionManager<'_> {
             let mut run = execution.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(code) = code { run.complete(code, output); }
             else {
+                let lines: Vec<String> = output.stderr.lines().map(str::to_string).collect();
+                let (events, _) = split_progress(&lines, &run.secrets);
+                if !events.is_empty() {
+                    run.state.progress = events.into_iter().take(PROGRESS_LIMIT).collect();
+                }
                 run.state.status = if timed_out { "timed_out" } else { "failed" }.into();
                 run.state.error = if timed_out { "CLI 超过测试执行时限" } else { "无法读取 CLI 进程状态" }.into();
             }
@@ -346,3 +585,7 @@ impl ExecutionManager<'_> {
         Ok(state)
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/m08_budget.rs"]
+mod m08_budget;

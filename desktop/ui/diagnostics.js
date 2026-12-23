@@ -19,7 +19,8 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
     <section class="panel test-search"><div class="section-title"><h2>一次测试搜索</h2><span class="eyebrow">ON DEMAND / NO SERVICE</span></div>
       <form data-search-form><label>搜索词<input data-field="query" required maxlength="2000" placeholder="例如：Python SQLite 缓存"></label>
       <div class="search-history" data-history hidden><span class="search-history-label" id="search-history-label">最近搜索</span><ul data-history-list aria-labelledby="search-history-label"></ul><button type="button" class="search-history-clear" data-action="history-clear">清空</button></div>
-      <div class="search-options"><label>路由<select data-field="route">${routeOptions}</select></label><label>搜索源<select data-field="sources">${sourceOptions}</select></label><label>超时 / 秒<input data-field="timeout" type="number" min="1" max="90" value="15"></label></div>
+      <div class="search-options"><label>路由<select data-field="route">${routeOptions}</select></label><label>搜索源<select data-field="sources">${sourceOptions}</select></label><label>搜索超时 / 秒<input data-field="timeout" type="number" min="1" max="90" value="15"></label></div>
+      <p class="note" data-info="timeout-note">仅限制搜索阶段；整次测试还会计入可选重排、正文抓取与进程启动开销。</p>
       <div class="run-controls"><button type="submit" data-action="search" class="primary" disabled>开始测试</button><button type="button" data-action="cancel" disabled>取消本次执行</button><strong data-status="execution" aria-live="polite">等待测试</strong></div></form>
       <p data-execution-error role="alert"></p><section data-flow class="search-flow" aria-label="搜索过程" hidden></section><div data-results class="search-results" tabindex="0" role="region" aria-label="搜索结果"><p class="search-results-empty">结果会显示在这里。</p></div></section>`;
   let appReady = false, activeId = null, timer = null, disposed = false, starting = false, cancelling = false, cancelIntent = false;
