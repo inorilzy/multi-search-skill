@@ -12,9 +12,9 @@
 
 ## 处理状态跟踪
 
-本区独立于下方历史审查快照，用于记录各批次的实际处理与验收状态。本轮仅处理 P0（第一批高影响修复）并补充离线回归测试，其余中/低影响项、待验证项及排除项当前仅作记录，不修改代码，不使用真实凭据或外部服务。
+本区独立于下方历史审查快照，用于记录各批次的实际处理与验收状态。第一批处理 P0，第二批按对话约定处理 M01、M02、M03、M12。其余项见本区末表。
 
-> **当前阶段说明：** 三个 P0 修复及补充加固提交均已合入集成分支（基准 `b4ddeef` 至 `98013ae`，共 12 个代码/测试变更文件及本跟踪清单，未混入 M01–M12、L01–L07 或 V01–V07 的后续批次代码修改）。H01/H03 的 macOS 本机 Rust 单元及集成测试已完成复测通过（158/158），Windows/Linux 平台专项与真实宿主端到端仍未运行；独立最终验收尚未完成，本区**不预宣告最终验收通过**。
+> **第一批阶段记录：** 三个 P0 修复及补充加固提交均已合入集成分支（基准 `b4ddeef` 至 `98013ae`，共 12 个代码/测试变更文件及本跟踪清单，未混入 M01–M12、L01–L07 或 V01–V07 的后续批次代码修改）。H01/H03 的 macOS 本机 Rust 单元及集成测试已完成复测通过（158/158），Windows/Linux 平台专项与真实宿主端到端仍未运行；独立最终验收尚未完成，本区**不预宣告最终验收通过**。
 
 ### P0 修复跟踪（第一批）
 
@@ -26,7 +26,7 @@
 
 ### 单独记录的原有风险与本轮未验证边界
 
-- **Cookie 文件替换早于数据库提交（既有风险，对应 M03，非 H03 已解决范围）：** 静态复核 `desktop/src-tauri/src/cookie.rs:191–195`（`import`）及 `202–212`（`delete`）确认，受管 Cookie 文件的原子替换或删除仍早于 `set_configured()` 中的 SQLite 打开与事务提交。若数据库打开、读取或 SQL 提交失败，事务回滚仅覆盖数据库，磁盘上的 Cookie 文件可能已被替换或删除。此项为审查清单已有风险 **M03**，**不属于 H03 首次配置迁移已解决的范围**，后续批次另行处理。
+- **第一批遗留风险 M03**　第一批静态复核 `desktop/src-tauri/src/cookie.rs:191–195`（`import`）及 `202–212`（`delete`）时，文件变更早于 SQLite 打开与提交，事务回滚仅覆盖数据库。H03 仅处理首次配置迁移。第二批已补充文件失败恢复，验证范围见下方 M03。
 - **平台与未运行边界（`NOT_RUN` 不计通过）：** 早期诊断（`a7fbbc3`）时本机（`macOS 27.0` / `Darwin 27.0.0 arm64`）缺少 Rust 与 Xcode 命令行工具链，H01/H03 曾记 `NOT_RUN`。补装锁定工具链（`rustup 1.29.4`、`rustc 1.99.1`、`cargo 1.99.1`、Apple Clang `21.0.0`）后，macOS 本机适用的 H01/H03 Rust 单元及集成测试已全部通过（158/158）；但以下范围仍为 **`NOT_RUN`**：Windows 平台与 `#[cfg(windows)]` junction 用例（`linked_agents_junction_never_modifies_external_files`）、Linux 平台、Unix 特权进程（`root` / `CAP_DAC_READ_SEARCH`）权限绕过分支，以及完整 Tauri 桌面宿主端到端，详情见下节。
 - **离线验证边界：** 本轮 Rust 编译仅允许 Cargo 正常获取 `Cargo.lock` 锁定依赖（缓存就绪后亦验证 `--offline` 全通过）；所有 Rust 与 Python 测试及 `git archive` 基线对照本身均在临时目录离线运行，未使用真实凭据、真实用户配置、真实浏览器会话、真实 Tauri 宿主界面或外部网络服务。
 
@@ -114,11 +114,41 @@ PY
 )
 ```
 
-### 其余审查项跟踪（当前批次仅记录）
+### 第二批修复跟踪（基准 `56a32a9`）
+
+四项修复已合入集成分支。下表记录各工单在 macOS 上使用临时数据和合成凭据的离线回归结果，套件有重叠，未合计。Windows、Linux、真实浏览器、外部服务及真实 Tauri 宿主端到端均未运行。第二批独立终验待完成。
+
+| 编号与修复提交 | 行为与边界 | 工单回归证据 |
+|---|---|---|
+| M01 `66f6a73` | `logout` 指定 `brave_dashboard` 或 `exa_admin` 时默认仅清除本地 Web 会话，重复退出返回 `removed: false`。仅删除读取时匹配的会话，保留并发新登录。删除 Exa 管理 Key 需显式指定 `--credential exa_admin --method api`，无参数退出仍删除搜索 Key。 | Python 85 项通过，`tests/test_m01_logout.py` 覆盖重复退出、三进程竞争、会话替换及其他凭据保留。 |
+| M02 `45466e4` | `jina_key`、`firecrawl_key` 按抓取实际使用的 `jina`、`firecrawl` 凭据池计算缓存摘要。轮换或移除 Key 后不复用旧正文，匿名通道和显式 `source_id` 历史读取保持原行为。 | Python 32 项通过，含 `tests/test_m02_backend_cache.py`、Exa 和 H02 回归。额外运行 `tests.test_mcp_architecture` 时，`test_load_config_missing_default_returns_empty_without_raising` 失败，在 `56a32a9` 临时副本也复现，未计入通过数。 |
+| M03 `79d4b15` | 导入和删除先校验设置，在 SQLite 写事务内更新设置，再备份并变更受管文件。文件操作失败回滚设置，提交失败恢复原文件或移除新文件。恢复本身失败时提示文件状态及备份位置，该分支未实测。 | Rust 76 项通过，含 H03 及 `desktop/src-tauri/tests/m03.rs` 的首次写入被拒、延迟外键提交失败、文件删除失败等场景。 |
+| M12 `a6bedeb` | Python `credential_lock` 和 Rust `keys_file::update` 从重读凭据到原子替换持续持锁，网络请求在锁外执行。Unix 锁定父目录（`flock`），Windows 独占创建关闭自动删除的锁文件，等待上限 5 秒。 | Python 128 项、Rust 107 项通过。`tests/test_m12_credential_concurrency.py` 与 `desktop/src-tauri/tests/m12_credential_lock.rs` 覆盖跨进程及跨语言写入、退出后旧刷新失效、损坏文件保护和失败释放锁。 |
+
+#### 第二批离线复测命令（仓库根目录）
+
+```sh
+# M01
+python3 -m unittest discover -s tests -p 'test_*' -k test_m01_logout -k test_login_api -k test_login_oauth -k test_login_chrome -k test_twitter_chrome_login
+python3 -m multi_search_mcp.cli logout --help
+
+# M02
+python3.12 -m unittest tests.test_m02_backend_cache tests.test_fetch_url_cache tests.test_h02_twitter_cache_isolation tests.test_architecture_regressions
+
+# M03
+cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked --offline --no-default-features --features test-fixtures --test cookies --test settings
+
+# M12
+python3 -m unittest discover -s tests -p 'test_*' -k test_accounts_store -k test_keys_file -k test_login_api -k test_login_chrome -k test_login_oauth -k test_twitter_chrome_login -k test_parallel_balance_refresh -k test_m12_credential_concurrency
+cargo test --offline --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features test-fixtures --lib m12_credential_lock
+cargo test --offline --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features test-fixtures --test credentials --test accounts --test settings --quiet
+```
+
+### 其余审查项跟踪（第二批未修）
 
 | 分类 | 包含编号与子项 | 当前状态 | 说明 |
 |---|---|---|---|
-| **中影响（M01–M12）** | M01、M02、M03、M04、M05、M06（M06a、M06b、M06c）、M07（M07a、M07b）、M08、M09（M09a、M09b）、M10（M10a、M10b）、M11（M11a、M11b、M11c）、M12 | 仅记录（暂不修改） | 留待后续批次处理（含上述 M03 Cookie 文件与数据库部分提交风险） |
+| **中影响（M04–M11）** | M04、M05、M06（M06a、M06b、M06c）、M07（M07a、M07b）、M08、M09（M09a、M09b）、M10（M10a、M10b）、M11（M11a、M11b、M11c） | 仅记录（暂不修改） | 留待后续批次处理 |
 | **低影响与维护（L01–L07）** | L01（L01a、L01b）、L02、L03（L03a、L03b）、L04、L05、L06（L06a、L06b、L06c、L06d、L06e、L06f、L06g、L06h）、L07 | 仅记录（暂不修改） | 留待后续批次处理 |
 | **待验证风险（V01–V07）** | V01（V01a、V01b）、V02、V03（V03a、V03b）、V04、V05、V06、V07 | 仅记录（待专项验证） | 尚缺运行证据，本轮不改代码 |
 | **排除项与分歧裁决（E01–E08）** | E01、E02、E03、E04、E05、E06、E07、E08 | 已归档（不作缺陷处理） | 保留裁决与范围澄清依据 |
