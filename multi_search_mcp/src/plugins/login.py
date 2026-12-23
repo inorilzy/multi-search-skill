@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import TextIO
 
+from ..state.credential_lock import credential_lock
 from ..state.key_state import key_fingerprint
 from ..state.keys import (
     KeysError,
@@ -119,12 +120,13 @@ def _append_key(entry: str, existing, key: str):
 
 def _save_key(entry: str, key: str) -> bool:
     path = default_keys_file()
-    data = _read_keys_for_write(path)
-    value, changed = _append_key(entry, data.get(entry), key)
-    if changed:
-        data[entry] = value
-        write_keys_file_atomic(path, data)
-    return changed
+    with credential_lock(path, KeysError):
+        data = _read_keys_for_write(path)
+        value, changed = _append_key(entry, data.get(entry), key)
+        if changed:
+            data[entry] = value
+            write_keys_file_atomic(path, data)
+        return changed
 
 
 def _probe_balance(plugin: ProviderPlugin) -> dict | None:
@@ -280,19 +282,20 @@ def logout(provider_id: str, credential: str | None = None, *, http=None) -> dic
         result = oauth.parallel_logout(entry, http=http)
         return {"provider": plugin.id, "credential": entry, **result}
     path = default_keys_file()
-    data = _read_keys_for_write(path)
-    if plugin.id == "twitter":
-        from ..providers.xkit import twitter_session_path
+    with credential_lock(path, KeysError):
+        data = _read_keys_for_write(path)
+        if plugin.id == "twitter":
+            from ..providers.xkit import twitter_session_path
 
-        # The metadata describes the cookies being logged out; never leave it stale.
-        twitter_session_path().unlink(missing_ok=True)
-    if entry not in data:
-        return {
-            "provider": plugin.id,
-            "credential": entry,
-            "removed": False,
-            "message": "未找到该凭据条目。",
-        }
-    del data[entry]
-    write_keys_file_atomic(path, data)
+            # The metadata describes the cookies being logged out; never leave it stale.
+            twitter_session_path().unlink(missing_ok=True)
+        if entry not in data:
+            return {
+                "provider": plugin.id,
+                "credential": entry,
+                "removed": False,
+                "message": "未找到该凭据条目。",
+            }
+        del data[entry]
+        write_keys_file_atomic(path, data)
     return {"provider": plugin.id, "credential": entry, "removed": True}

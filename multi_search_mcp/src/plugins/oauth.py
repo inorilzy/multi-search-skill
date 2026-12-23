@@ -704,7 +704,10 @@ def parallel_access_token(
     updated["expires_at"] = _expires_at(token_payload.get("expires_in"))
     if token_payload.get("token_type"):
         updated["token_type"] = token_payload["token_type"]
-    oauth_store.set_entry(PARALLEL_ACCOUNT_ENTRY, updated)
+    try:
+        oauth_store.set_entry(PARALLEL_ACCOUNT_ENTRY, updated, expected=record)
+    except oauth_store.OAuthStoreError as exc:
+        raise OAuthFlowError(str(exc), kind="storage") from None
     return access_token
 
 
@@ -736,7 +739,7 @@ def parallel_logout(
             )
         except OAuthFlowError as exc:
             message = f"已退出登录，但撤销令牌失败：{exc.message}"
-    oauth_store.delete_entry(entry)
+    oauth_store.delete_entry(entry, expected=record)
     payload: dict[str, Any] = {"removed": True}
     if message:
         payload["message"] = message

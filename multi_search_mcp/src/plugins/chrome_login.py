@@ -63,8 +63,9 @@ def _save_twitter(record: dict, deadline: float, cancellation, waiting) -> tuple
     """Verify, then store the cookies inline in keys.json's twitter entry plus metadata."""
     from ..providers import xkit
     from ..state import runtime
+    from ..state.credential_lock import credential_lock
     from ..state.key_state import key_fingerprint
-    from ..state.keys import default_keys_file, write_keys_file_atomic
+    from ..state.keys import KeysError, default_keys_file, write_keys_file_atomic
     from ..support.config import config_str
     from .chrome_session import ChromeSessionCancelled
     from .login import _read_keys_for_write
@@ -85,14 +86,15 @@ def _save_twitter(record: dict, deadline: float, cancellation, waiting) -> tuple
     conflict = bool(os.environ.get("TWITTER_COOKIES_PATH", "").strip() or setting.strip())
     try:
         keys_path = default_keys_file()
-        keys = _read_keys_for_write(keys_path)
-        keys["twitter"] = cookies
-        write_keys_file_atomic(keys_path, keys)
-        xkit.write_twitter_session({
-            "source": "chrome", **account, "verified_at": int(time.time()), "status": "valid",
-            "auth_token_fp": key_fingerprint(cookies["auth_token"]), "ct0_fp": key_fingerprint(cookies["ct0"]),
-            "auth_token_expires_at": record.get("expires", {}).get("auth_token"),
-        })
+        with credential_lock(keys_path, KeysError):
+            keys = _read_keys_for_write(keys_path)
+            keys["twitter"] = cookies
+            write_keys_file_atomic(keys_path, keys)
+            xkit.write_twitter_session({
+                "source": "chrome", **account, "verified_at": int(time.time()), "status": "valid",
+                "auth_token_fp": key_fingerprint(cookies["auth_token"]), "ct0_fp": key_fingerprint(cookies["ct0"]),
+                "auth_token_expires_at": record.get("expires", {}).get("auth_token"),
+            })
     except (ValueError, OSError):
         raise oauth.OAuthFlowError(_X_STORAGE_FAILED, kind="storage") from None
     message = f"已从 Chrome 保存 X 登录会话：@{account['screen_name']}"
