@@ -7,8 +7,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, wait
 
+from ...support.concurrency import BoundedDaemonExecutor
 from ...support.http import read_limited, urlopen_retry
 from ...support.http_errors import http_error_row
 from ...support.secrets import scrub_secrets
@@ -38,6 +39,10 @@ _REDIRECT_RESOLVE_TIMEOUT = 5.0
 _REFRESH_PAGE_LIMIT = 256 * 1024
 _META_REFRESH = re.compile(r'<meta\b[^>]*\bcontent="(\d+)\s*;\s*url=([^"]+)"', re.IGNORECASE)
 _GOTO_WAIT = 2.0
+_REDIRECT_POOL = BoundedDaemonExecutor(
+    max_workers=SERPAPI_PAGE_SIZE,
+    thread_name_prefix="multi-search-serpapi-redirect",
+)
 
 
 class _KeepRedirect(urllib.request.BaseHandler):
@@ -83,15 +88,22 @@ def _redirect_hop(url: str, deadline: float) -> tuple[str, str]:
     return location, page
 
 
-def _resolve_google_redirect(url: str, deadline: float) -> str:
-    """The destination of a Google redirect link; any other link, or a failure, keeps ``url``."""
-    if not _is_google_redirect(url):
-        return url
+def _plain_redirect_target(url: str) -> str | None:
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
     for name in ("q", "url"):
         plain = _destination((query.get(name) or [""])[0])
         if plain:
             return plain
+    return None
+
+
+def _resolve_google_redirect(url: str, deadline: float) -> str:
+    """The destination of a Google redirect link; any other link, or a failure, keeps ``url``."""
+    if not _is_google_redirect(url):
+        return url
+    plain = _plain_redirect_target(url)
+    if plain:
+        return plain
     try:
         # Google answers either with a 302 to the destination, or with a 200 page whose meta
         # refresh points at a ``/goto`` hop. That hop answers 400 at first; measured, most
@@ -103,10 +115,10 @@ def _resolve_google_redirect(url: str, deadline: float) -> str:
             delay, hop = int(refresh.group(1)), urllib.parse.urljoin(url, html.unescape(refresh.group(2)))
             if not _is_google_redirect(hop):
                 return _destination(hop) or url
-            wait = min(_GOTO_WAIT, delay)
-            if time.monotonic() + wait >= deadline:
+            wait_seconds = min(_GOTO_WAIT, delay)
+            if time.monotonic() + wait_seconds >= deadline:
                 return url
-            time.sleep(wait)
+            time.sleep(wait_seconds)
             location, _page = _redirect_hop(hop, deadline)
     except Exception:
         return url
@@ -114,12 +126,48 @@ def _resolve_google_redirect(url: str, deadline: float) -> str:
 
 
 def _resolve_links(rows: list[dict], deadline: float) -> None:
-    pending = [row for row in rows if _is_google_redirect(row.get("url", ""))]
-    if not pending:
+    pending = []
+    for row in rows:
+        url = row.get("url", "")
+        if not _is_google_redirect(url):
+            continue
+        plain = _plain_redirect_target(url)
+        if plain:
+            row["url"] = plain
+        else:
+            pending.append(row)
+    if not pending or time.monotonic() >= deadline:
         return
-    with ThreadPoolExecutor(max_workers=len(pending)) as pool:
-        for row, target in zip(pending, pool.map(lambda row: _resolve_google_redirect(row["url"], deadline), pending)):
-            row["url"] = target
+    future_rows = {}
+    for row in pending:
+        future = _REDIRECT_POOL.submit_before(
+            deadline, _resolve_google_redirect, row["url"], deadline,
+        )
+        if future is None:
+            break
+        future_rows[future] = row
+    while future_rows:
+        done = {future for future in future_rows if future.done()}
+        if not done:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            done, _ = wait(
+                tuple(future_rows),
+                timeout=remaining,
+                return_when=FIRST_COMPLETED,
+            )
+        if not done:
+            break
+        for future in done:
+            row = future_rows.pop(future)
+            try:
+                row["url"] = future.result()
+            except Exception:
+                pass
+    for future in future_rows:
+        if not future.done():
+            _REDIRECT_POOL.abandon(future)
 
 
 def _scrub(msg: str, api_key: str = "") -> str:
