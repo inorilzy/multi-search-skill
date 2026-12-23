@@ -4,6 +4,14 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .home import (
+    APP_DIR_NAME,
+    app_data_dir,
+    expand_user_path,
+    home_from_environment,
+    resolve_home,
+)
+
 
 CONFIG_ENV_VAR = "MULTI_SEARCH_CONFIG"
 # Repo root when running from a source checkout. In an installed package this points at
@@ -36,23 +44,6 @@ CONFIG_DB_ENV = "MULTI_SEARCH_CONFIG_DB"
 CONFIG_SCHEMA_VERSION = 1
 
 
-def home_from_environment(env=None) -> Path | None:
-    """Resolve the same env home the desktop uses without consulting ``Path.home()``.
-
-    ``Path.home()`` consults ``os.path.expanduser('~')`` directly, so a cleared
-    environment makes it raise on Windows before the config code can fall back.
-    Keep ``USERPROFILE`` ahead of ``HOME`` to match the desktop/Rust contract.
-    """
-    env = os.environ if env is None else env
-    home = env.get("USERPROFILE") or env.get("HOME")
-    if home:
-        return Path(home)
-    drive, tail = env.get("HOMEDRIVE"), env.get("HOMEPATH")
-    if drive and tail:
-        return Path(drive + tail)
-    return None
-
-
 def user_config_path(environ=None) -> Path:
     """Resolve ``~/.multi-search/multi-search-config.json`` at call time.
 
@@ -65,7 +56,7 @@ def user_config_path(environ=None) -> Path:
     if override is not None:
         return Path(override)
     env = os.environ if environ is None else environ
-    return (home_from_environment(env) or Path.home()) / ".multi-search" / "multi-search-config.json"
+    return app_data_dir(env) / "multi-search-config.json"
 
 
 def __getattr__(name: str) -> Path:
@@ -85,7 +76,7 @@ def config_db_path(environ=None) -> Path:
     selected = env.get(CONFIG_DB_ENV)
     if selected:
         return Path(selected)
-    return (home_from_environment(env) or Path.home()) / ".multi-search" / "config.sqlite"
+    return app_data_dir(env) / "config.sqlite"
 
 
 def _sqlite_settings_state() -> tuple[Path, str]:
@@ -125,7 +116,7 @@ def resolve_config_path_source() -> tuple[Path, str]:
     """
     env_value = os.environ.get(CONFIG_ENV_VAR)
     if env_value:
-        return Path(env_value).expanduser(), "env"
+        return expand_user_path(env_value), "env"
     database, state = _sqlite_settings_state()
     if state != "absent":
         return database, "sqlite"
@@ -177,7 +168,7 @@ def load_config(path: str | None = None) -> dict:
         config_path = resolved
     else:
         explicit = True
-        config_path = Path(path).expanduser()
+        config_path = expand_user_path(path)
     if not config_path.exists():
         if explicit:
             raise ConfigError(f"config file not found: {config_path}")

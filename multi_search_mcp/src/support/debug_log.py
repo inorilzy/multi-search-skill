@@ -22,10 +22,12 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .home import app_data_dir, expand_user_path
 from .secrets import _iter_secret_strings, scrub_secrets
 
 
@@ -45,8 +47,8 @@ _started = 0.0
 _secrets: set[str] = set()
 
 
-def runs_dir() -> Path:
-    return Path.home() / ".multi-search" / "logs" / "runs"
+def runs_dir(environ: Mapping[str, str] | None = None) -> Path:
+    return app_data_dir(environ) / "logs" / "runs"
 
 
 def configure(path: str | None = None, *, setting: bool = False) -> Path | None:
@@ -64,7 +66,7 @@ def configure(path: str | None = None, *, setting: bool = False) -> Path | None:
         target = runs_dir() / f"{stamp}-{run_id}.jsonl"
         prune(runs_dir())
     else:
-        target = Path(value).expanduser()
+        target = expand_user_path(value)
     with _lock:
         _path = target
         _run_id = run_id

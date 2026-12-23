@@ -2,8 +2,10 @@
 import json
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
+from ..support.home import app_data_dir, expand_user_path, resolve_home
 from ..support.secrets import scrub_secrets
 
 
@@ -20,6 +22,14 @@ class TwitterCookiesMissing(ValueError):
 DEFAULT_TWITTER_COOKIES_PATH = "~/.mcp-twikit/cookies.json"
 
 
+def _effective_home() -> str:
+    """Return the resolved home directory string, or ``""`` when unavailable."""
+    try:
+        return str(resolve_home())
+    except RuntimeError:
+        return ""
+
+
 def resolve_twitter_cookies_path(path: str | os.PathLike[str] | None = "") -> str:
     """Resolve a Twitter cookie file reference, expanding ``~`` consistently.
 
@@ -32,13 +42,13 @@ def resolve_twitter_cookies_path(path: str | os.PathLike[str] | None = "") -> st
         if isinstance(raw, bytes):
             raw = os.fsdecode(raw)
         candidate = raw.strip()
-    return os.path.expanduser(candidate or DEFAULT_TWITTER_COOKIES_PATH)
+    return str(expand_user_path(candidate or DEFAULT_TWITTER_COOKIES_PATH))
 
 
 def _display_path(path) -> str:
     """Shorten a path under the home directory so errors do not leak it."""
     value = os.fspath(path)
-    home = os.path.expanduser("~")
+    home = _effective_home()
     if home and home not in {"~", os.sep}:
         home_path = os.path.normpath(home)
         candidate = os.path.normpath(value)
@@ -52,7 +62,7 @@ def _display_path(path) -> str:
 
 def scrub_twitter_error(error, cookies=None) -> str:
     message = str(error) or type(error).__name__
-    home = os.path.expanduser("~")
+    home = _effective_home()
     if home and home not in {"~", os.sep}:
         message = message.replace(home, "~")
     return scrub_secrets(_CRED_RE.sub(r"\1=<redacted>", message), cookies, limit=300)
@@ -140,8 +150,8 @@ TWITTER_SESSION_FIELDS = (
 )
 
 
-def twitter_session_path() -> Path:
-    return Path.home() / ".multi-search" / "twitter-session.json"
+def twitter_session_path(environ: Mapping[str, str] | None = None) -> Path:
+    return app_data_dir(environ) / "twitter-session.json"
 
 
 def read_twitter_session() -> dict | None:

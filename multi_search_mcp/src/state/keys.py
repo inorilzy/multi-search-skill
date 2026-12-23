@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..support.home import APP_DIR_NAME, expand_user_path, resolve_home
+
 
 KEYS_FILE_MODE = 0o600
 
@@ -21,7 +23,7 @@ def write_keys_file_atomic(path: str | Path, data: dict) -> None:
     before the rename, so the plaintext secrets are never briefly world-readable
     and the mode survives the replacement.
     """
-    path = Path(path).expanduser()
+    path = expand_user_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(data, indent=2, ensure_ascii=False)
     descriptor, temporary = tempfile.mkstemp(
@@ -51,7 +53,7 @@ def keys_file_permission_warning(path: str | Path) -> str | None:
     """
     if os.name != "posix":
         return None
-    path = Path(path).expanduser()
+    path = expand_user_path(path)
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
     except OSError:
@@ -192,7 +194,7 @@ CREDENTIAL_STORE_PROVIDERS = (
     "stackexchange",
 )
 
-KEYS_DIR_NAME = ".multi-search"
+KEYS_DIR_NAME = APP_DIR_NAME
 KEYS_FILE_NAME = "keys.json"
 # Pre-unification location, read only by the one-time copy in ``default_keys_file``.
 LEGACY_KEYS_FILE_NAME = ".search-keys.json"
@@ -240,22 +242,23 @@ def _copy_legacy_keys_file(legacy: Path, target: Path) -> None:
             pass
 
 
-def default_keys_file() -> Path:
+def default_keys_file(environ: Mapping[str, str] | None = None) -> Path:
     """The keys file every reader and writer uses: ``~/.multi-search/keys.json``.
 
-    ``~`` is ``Path.home()``: ``USERPROFILE`` on Windows, ``HOME`` elsewhere.
+    ``~`` follows the shared home contract (``USERPROFILE`` > ``HOME`` >
+    ``HOMEDRIVE``+``HOMEPATH`` > ``Path.home()``).
     When the file is missing and the legacy ``~/.search-keys.json`` exists, the
     legacy file is copied here once (0600, atomic); afterwards only this path is
     read. Raises :class:`KeysError` when that copy fails.
     """
-    home = Path.home()
+    home = resolve_home(environ)
     path = home / KEYS_DIR_NAME / KEYS_FILE_NAME
     _copy_legacy_keys_file(home / LEGACY_KEYS_FILE_NAME, path)
     return path
 
 
 def _resolve_keys_file(keys_file: str | Path | None) -> Path:
-    return Path(keys_file).expanduser() if keys_file else default_keys_file()
+    return expand_user_path(keys_file) if keys_file else default_keys_file()
 
 
 @dataclass(frozen=True)

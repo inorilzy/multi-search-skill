@@ -11,12 +11,14 @@ import hashlib
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from ..state.credential_lock import credential_lock
+from ..support.home import APP_DIR_NAME, app_data_dir, expand_user_path
 
-OAUTH_DIR_NAME = ".multi-search"
+OAUTH_DIR_NAME = APP_DIR_NAME
 OAUTH_FILE_NAME = "oauth.json"
 OAUTH_FILE_MODE = 0o600
 
@@ -34,12 +36,12 @@ class OAuthStoreError(ValueError):
     """
 
 
-def default_oauth_file() -> Path:
-    return Path.home() / OAUTH_DIR_NAME / OAUTH_FILE_NAME
+def default_oauth_file(environ: Mapping[str, str] | None = None) -> Path:
+    return app_data_dir(environ) / OAUTH_FILE_NAME
 
 
 def _resolve(path: str | Path | None) -> Path:
-    return Path(path).expanduser() if path else default_oauth_file()
+    return expand_user_path(path) if path else default_oauth_file()
 
 
 def read_oauth_file(path: str | Path | None = None) -> dict[str, Any]:

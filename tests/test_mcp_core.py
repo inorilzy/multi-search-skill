@@ -627,7 +627,7 @@ class KeyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             keys_path = _keys_path(Path(tmp))
             keys_path.write_text(json.dumps(["not", "an", "object"]), encoding="utf-8")
-            with mock.patch("pathlib.Path.home", return_value=Path(tmp)):
+            with mock.patch.dict(os.environ, {"HOME": tmp, "USERPROFILE": tmp}):
                 with mock.patch.dict(os.environ, {"EXA_API_KEY": "env-exa"}, clear=False):
                     keys = load_keys()
 
@@ -640,7 +640,7 @@ class KeyTests(unittest.TestCase):
             # contains a secret-like value. A silent {} here would make every
             # provider report "missing key" instead of the real cause.
             keys_path.write_text('{"brave": "SUPERSECRET123"', encoding="utf-8")
-            with mock.patch("pathlib.Path.home", return_value=Path(tmp)):
+            with mock.patch.dict(os.environ, {"HOME": tmp, "USERPROFILE": tmp}):
                 with self.assertRaises(KeysError) as ctx:
                     load_keys()
         self.assertIn(str(keys_path), str(ctx.exception))
@@ -654,7 +654,7 @@ class KeyTests(unittest.TestCase):
                 encoding="utf-8",
             )
             env_path = str(Path(tmpdir) / "cookies.json")
-            with mock.patch("pathlib.Path.home", return_value=Path(tmpdir)):
+            with mock.patch.dict(os.environ, {"HOME": tmpdir, "USERPROFILE": tmpdir}):
                 with mock.patch.dict(os.environ, {"TWITTER_COOKIES_PATH": env_path}, clear=False):
                     keys = load_keys()
 
@@ -663,7 +663,7 @@ class KeyTests(unittest.TestCase):
 
     def test_jina_env_key_is_loaded(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            with mock.patch("pathlib.Path.home", return_value=Path(tmpdir)):
+            with mock.patch.dict(os.environ, {"HOME": tmpdir, "USERPROFILE": tmpdir}):
                 with mock.patch.dict(os.environ, {"JINA_API_KEY": "jina-env-key"}, clear=False):
                     keys = load_keys()
 
@@ -671,7 +671,7 @@ class KeyTests(unittest.TestCase):
 
     def test_parallel_env_key_is_loaded(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            with mock.patch("pathlib.Path.home", return_value=Path(tmpdir)):
+            with mock.patch.dict(os.environ, {"HOME": tmpdir, "USERPROFILE": tmpdir}):
                 keys = load_keys(keys_file=Path(tmpdir) / "missing.json", environ={
                     "PARALLEL_API_KEY": "parallel-env-key",
                 })
@@ -701,7 +701,7 @@ class KeyTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with mock.patch("pathlib.Path.home", return_value=Path(tmpdir)):
+            with mock.patch.dict(os.environ, {"HOME": tmpdir, "USERPROFILE": tmpdir}):
                 changed = _mark_config_exhausted("j2")
 
             saved = json.loads(keys_path.read_text(encoding="utf-8"))
@@ -714,7 +714,7 @@ class KeyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             keys_path = _keys_path(Path(tmpdir))
             keys_path.write_text('{"jina": ["j1"', encoding="utf-8")
-            with mock.patch("pathlib.Path.home", return_value=Path(tmpdir)):
+            with mock.patch.dict(os.environ, {"HOME": tmpdir, "USERPROFILE": tmpdir}):
                 with self.assertRaises(KeysError):
                     _mark_config_exhausted("j1")
 
