@@ -77,7 +77,8 @@ test('the provider list names the source of an unusable key without counting it 
     const state = row.querySelector('[data-row-status]');
     assert.deepEqual([state.dataset.kind, state.textContent], [kind, label]);
     assert.equal(row.querySelector('[data-key-count]').textContent, count);
-    assert.equal(root.querySelector('[data-stat="configured"]').textContent, kind === 'configured' ? '1' : '0');
+    // happy-dom renders a numeric 0 as empty text.
+    assert.equal(Number(root.querySelector('[data-stat="configured"]').textContent), kind === 'configured' ? 1 : 0);
     assert.equal(/已配置/.test(row.querySelector('[data-key-summary-text]').textContent), kind === 'configured');
     page.dispose();
     window.close();
