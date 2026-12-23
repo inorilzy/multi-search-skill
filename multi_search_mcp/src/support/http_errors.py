@@ -127,7 +127,7 @@ def http_error_row(
         kind = refine(status, data, detail) or kind
     row: dict[str, Any] = {
         "source": source,
-        "error": scrub_secrets(message[:500], secret) if secret else message[:500],
+        "error": scrub_secrets(message, secret, limit=500),
         "kind": kind,
         "error_type": kind,
         "origin": "target" if kind == "target" else "provider",

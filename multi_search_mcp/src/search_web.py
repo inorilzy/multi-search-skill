@@ -19,6 +19,44 @@ from .support.requests import FetchSourceRequest, SearchWebRequest
 from .support.secrets import scrub_secrets
 
 
+def _scrub_error_text(value: str, secrets) -> str:
+    return scrub_secrets(value, secrets, limit=max(len(value), 2000))
+
+
+def _reraise_scrubbed(exc: Exception, secrets) -> None:
+    original = str(exc)
+    scrubbed = _scrub_error_text(original, secrets)
+    if scrubbed != original:
+        try:
+            raise type(exc)(scrubbed) from None
+        except TypeError:
+            raise RuntimeError(scrubbed) from None
+    raise
+
+
+def _scrub_error_rows(rows, secrets) -> None:
+    for row in rows or ():
+        if isinstance(row, dict) and isinstance(row.get("error"), str):
+            original = row["error"]
+            scrubbed = _scrub_error_text(original, secrets)
+            if scrubbed != original:
+                row["error"] = scrubbed
+
+
+def _scrub_search_response_errors(response: dict, secrets) -> None:
+    _scrub_error_rows(response.get("errors"), secrets)
+    for status_row in response.get("provider_status") or ():
+        if isinstance(status_row, dict):
+            _scrub_error_rows(status_row.get("errors"), secrets)
+    diagnostics = response.get("diagnostics")
+    if isinstance(diagnostics, dict):
+        if diagnostics.get("provider_failures") is not response.get("errors"):
+            _scrub_error_rows(diagnostics.get("provider_failures"), secrets)
+        for query_failure in diagnostics.get("query_failures") or ():
+            if isinstance(query_failure, dict):
+                _scrub_error_rows(query_failure.get("errors"), secrets)
+
+
 def run_search_web(
     request: SearchWebRequest | dict,
     *,
@@ -58,16 +96,21 @@ def run_search_web(
         runtime_keys, runtime_key_errors = loaded.keys, loaded.errors
     else:
         runtime_keys, runtime_key_errors = dict(keys), {}
-    debug_log.add_secrets(credential_entries(runtime_keys))
+    runtime_secrets = credential_entries(runtime_keys)
+    debug_log.add_secrets(runtime_secrets)
     store = (state_store or StateStore()) if request.use_state else None
     prefetched = {}
-    response = run_search_candidates(
-        request, providers=providers, keys=runtime_keys, key_errors=runtime_key_errors,
-        config=resolved_config,
-        state_store=store, query_runs_observer=query_runs_observer,
-        prefetched_bodies=prefetched, persist_bodies=not request.no_fetch,
-        reranker=reranker, plan=plan,
-    )
+    try:
+        response = run_search_candidates(
+            request, providers=providers, keys=runtime_keys, key_errors=runtime_key_errors,
+            config=resolved_config,
+            state_store=store, query_runs_observer=query_runs_observer,
+            prefetched_bodies=prefetched, persist_bodies=not request.no_fetch,
+            reranker=reranker, plan=plan,
+        )
+    except Exception as exc:
+        _reraise_scrubbed(exc, runtime_secrets)
+    _scrub_search_response_errors(response, runtime_secrets)
     if request.no_fetch:
         # Candidate-only mode: the response keeps the ranked hits and provider
         # status, but no body is fetched and no body cache entry is written, so
@@ -108,7 +151,7 @@ def run_search_web(
                 runtime_timeout=remaining,
             )
         except Exception as exc:
-            error = scrub_secrets(exc, credential_entries(runtime_keys))
+            error = scrub_secrets(exc, runtime_secrets)
             debug_log.event(
                 "fetch_failed", source_id=hit["source_id"], url=hit["url"],
                 elapsed_ms=debug_log.elapsed_ms(started), error=error,
@@ -122,11 +165,14 @@ def run_search_web(
     scrapes = []
     persist_failures = []
     for hit, body_result in zip(response["results"], fetched["results"]):
+        body_error = body_result.get("error")
+        if isinstance(body_error, str) and body_error:
+            body_error = _scrub_error_text(body_error, runtime_secrets)
         page = normalize_scrape_result({
             "title": hit["title"], "markdown": body_result.get("body"),
             "length": body_result.get("content_length"),
             "truncated": bool(body_result.get("truncated")),
-            "error": body_result.get("error"),
+            "error": body_error,
         }, url=hit["url"], via=body_result.get("backend") or "")
         page["source_id"] = hit["source_id"]
         scrapes.append(page)

@@ -12,14 +12,17 @@ _QUERY_SECRET_RE = re.compile(
     re.I,
 )
 _HEADER_SECRET_RE = re.compile(
-    r"((?:authorization|x-api-key|x-subscription-token)\s*[:=]\s*)(?:Bearer\s+)?[^\s,;]+",
+    r"((?:authorization|x-api-key|x-subscription-token)[\"']?\s*[:=]\s*[\"']?)"
+    r"(?:(?:Bearer|Basic|Token)\s+)?[^\"'\s,;}\]]+",
     re.I,
 )
+_SET_COOKIE_RE = re.compile(r"(set-cookie[\"']?\s*:\s*[\"']?)[^\"'\r\n;]+", re.I)
+_COOKIE_HEADER_RE = re.compile(r"((?<!set-)cookie[\"']?\s*:\s*[\"']?)[^\"'\r\n}]+", re.I)
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.I)
 
 
 def _iter_secret_strings(values) -> Iterable[str]:
-    if values is None:
+    if values is None or isinstance(values, bool):
         return
     if isinstance(values, dict):
         for value in values.values():
@@ -37,6 +40,8 @@ def _iter_secret_strings(values) -> Iterable[str]:
 def scrub_secrets(message, secrets=(), limit: int = 300) -> str:
     """Redact likely API keys/tokens from an exception or provider message."""
     text = str(message or "")
+    text = _SET_COOKIE_RE.sub(r"\1<redacted>", text)
+    text = _COOKIE_HEADER_RE.sub(r"\1<redacted>", text)
     text = _HEADER_SECRET_RE.sub(r"\1<redacted>", text)
     text = _BEARER_RE.sub(r"\1<redacted>", text)
     text = _QUERY_SECRET_RE.sub(r"\1<redacted>", text)
