@@ -33,7 +33,7 @@
 - `label` 必须是字符串，trim 后为 1–80 字符。
 - `description` 是可选的“何时使用”说明：省略、`null`、空字符串或纯空白均规范化为无描述；字符串 trim 后非空时须为 1–120 字符。其他类型或超过 120 字符是配置错误。自定义路由无描述时保持无描述，不用 label 或内置描述填充。
 - `sources` 必须是非空字符串数组，使用搜索源 id；兼容别名（如 `github`、`v2ex`）归一化，重复项保留首次出现的顺序。未知源与未知路由字段均报错。抓取后端不属于搜索源。
-- `timeout` 省略或为 `null` 表示继承，否则须为 1–60 的整数。超时优先级为请求 `--timeout` → 路由组 `timeout` → 全局设置 `timeout` → 内置路由行为；自定义 id 继承 `default` 的行为参数。
+- `timeout` 省略或为 `null` 表示继承，否则须为 1–90 的整数（与 Python `resolve.py` 和 Rust `settings.rs` 一致；单个抓取后端 `scrape_backend_timeout` 与重排 `rerank_timeout` 仍各自限制在 1–60 秒）。超时优先级为请求 `--timeout` → 路由组 `timeout` → 全局设置 `timeout` → 内置路由行为；自定义 id 继承 `default` 的行为参数。
 - 顶层 `type` 指定默认路由，缺省或 `null` 时为 `default`，必须能解析为现有路由；不会从剩余路由中任取一组。
 
 发现输出按设置顺序列出路由，每组包含 `id`、`label`、`description`、`is_default`、`sources`、`disabled_sources` 和 `timeout`。`sources` 扣除全局禁用源；`disabled_sources` 只列该组被全局禁用的源（无则为 `[]`），两个数组均保持组内顺序。这是配置参与范围，不保证凭据、配额或网络可用。`timeout` 保留组自身值，不展开最终生效值。JSON 中无描述为 `null`；human 输出在无描述时显示 label。

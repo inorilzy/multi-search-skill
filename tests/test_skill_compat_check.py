@@ -1,4 +1,4 @@
-"""The Skill documents links-only searches and the released 0.4.1 CLI."""
+"""The Skill documents links-only searches and the current package CLI version."""
 from __future__ import annotations
 
 import re
@@ -6,11 +6,19 @@ import unittest
 from pathlib import Path
 
 
-SKILL_DIR = Path(__file__).resolve().parents[1] / "skills" / "multi-search"
+ROOT = Path(__file__).resolve().parents[1]
+SKILL_DIR = ROOT / "skills" / "multi-search"
 
 
 def _read(name: str) -> str:
     return (SKILL_DIR / name).read_text(encoding="utf-8")
+
+
+def _package_version() -> str:
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject)
+    assert match is not None
+    return match.group(1)
 
 
 class SkillCompatCheckTests(unittest.TestCase):
@@ -23,11 +31,11 @@ class SkillCompatCheckTests(unittest.TestCase):
             "executor.md must tell the executor to use --no-fetch for links-only requests",
         )
 
-    def test_cli_install_section_describes_the_released_0_4_1(self):
+    def test_cli_install_section_matches_package_version_without_claiming_online_release(self):
         cli = _read("references/cli.md")
         install = cli.split("## Install", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("0.4.1", install)
-        self.assertIn("released", install.lower())
+        self.assertIn(_package_version(), install)
+        self.assertNotIn("is released", install.lower())
         self.assertNotIn("local candidate", cli.lower())
         self.assertNotIn("0.4.0", cli)
 

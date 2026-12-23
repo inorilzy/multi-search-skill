@@ -11,7 +11,7 @@
 
 ## CLI / Skill 入口
 
-当前版本为 **0.4.1**（已发布），包版本标识与桌面版一致。CLI 不需要 MCP 配置、客户端或常驻服务。在仓库根目录运行：
+当前仓库包版本为 **0.4.3**（与桌面端配置一致；本说明不推断线上发布状态）。CLI 不需要 MCP 配置、客户端或常驻服务。在仓库根目录运行：
 
 ```powershell
 uv run --locked multi-search --help
@@ -80,7 +80,7 @@ npm --prefix desktop run typecheck
 
 **子进程环境边界。** 桌面进程不会把自身环境变量原样传给 CLI。`desktop/src-tauri/src/process.rs` 只放行系统基础变量（`PATH`、`SYSTEMROOT`、`USERPROFILE`/`HOME`、`TEMP`/`TMP` 等）、编码相关变量以及桌面自有的 `MULTI_SEARCH_*` 选择器，再加上本次操作所需的最小凭据集（例如匹配服务商的控制台 Cookie、启用正文抓取时的抓取凭据与 `TWITTER_COOKIES_PATH`，以及 X Chrome 登录检测路径冲突所需的 `TWITTER_COOKIES_PATH`）；其余命中 `API_KEY`/`TOKEN`/`SECRET`/`PASSWORD`/`COOKIE` 等敏感标记的变量都不会下传。
 
-**query 的命令行暴露面（已知取舍）。** 测试搜索通过 `multi-search search [options] -- <query>` 调用，query 因此出现在 CLI 进程的命令行参数中，本机同一用户或其他具备进程列表读取权限的程序可以看到它。当前保留 argv 传递而不是改为 stdin：CLI 的公开入口和现有脚本/测试都以位置参数定义 query，改为 stdin 需要新增协议。桌面端自身不记录日志；在「05 搜索设置」打开「记录搜索详情」后，它调用的 CLI 会把每次搜索写入本机调试日志（见 Troubleshooting），输出展示仍会脱敏，但这不改变 argv 对同机进程可见这一事实。
+**query 的命令行暴露面（已知取舍）。** 测试搜索通过 `multi-search search [options] -- <query>` 调用，query 因此出现在 CLI 进程的命令行参数中，本机同一用户或其他具备进程列表读取权限的程序可以看到它。当前保留 argv 传递而不是改为 stdin：CLI 的公开入口和现有脚本/测试都以位置参数定义 query，改为 stdin 需要新增协议。桌面端自身不记录日志；在「06 搜索设置」打开「记录搜索详情」后，它调用的 CLI 会把每次搜索写入本机调试日志（见 Troubleshooting），输出展示仍会脱敏，但这不改变 argv 对同机进程可见这一事实。
 
 ## 适用场景
 
@@ -210,7 +210,7 @@ CLI 是薄入口，agent 按 `skills/multi-search/SKILL.md` 选择工作流；�
 Key 有两个来源，CLI、`doctor` 和桌面端使用同一套判定：
 
 - 环境变量（`env`）：适合 CI 和临时覆盖，优先级最高。
-- `~/.multi-search/keys.json`（`keys_file`）：所有平台统一的明文 Key 文件。桌面端“搜索源与凭据”页直接读写它：原子替换、只改动当前操作的 provider、其他条目原样保留；Unix 上以 0600（仅当前用户可读写）写入，权限对其他用户开放时 `doctor` 会给出 `chmod 600` 提示。文件无法解析时视为错误，不会被覆盖。
+- `~/.multi-search/keys.json`（`keys_file`）：所有平台统一的明文 Key 文件（用户目录 `~` 在 Python 与 Rust 间统一按非空 `USERPROFILE` > `HOME` > `HOMEDRIVE`+`HOMEPATH` > 系统默认解析）。桌面端「04 服务商」页直接读写它：原子替换、只改动当前操作的 provider、其他条目原样保留；Unix 上以 0600（仅当前用户可读写）写入，权限对其他用户开放时 `doctor` 会给出 `chmod 600` 提示。文件无法解析时视为错误，不会被覆盖。
 
 旧版本的 `~/.search-keys.json` 只在新文件不存在时被原样复制一次到 `~/.multi-search/keys.json`（0600、不覆盖已有文件），旧文件本身不修改也不删除；此后只读取新文件。早期 Windows 版本写在 `config.sqlite` 中的 DPAPI 加密条目不再读取，需要重新填写。
 
@@ -237,7 +237,7 @@ Key 有两个来源，CLI、`doctor` 和桌面端使用同一套判定：
 
 - 同一 provider 有多个环境变量时，按下面列表从左到右依次读取，**最后一个非空值生效**。例如同时设置 `BRAVE_SEARCH_API_KEY` 和 `BRAVE_API_KEY` 时使用 `BRAVE_API_KEY`；同时设置 `GITHUB_TOKEN` 和 `GH_TOKEN` 时使用 `GH_TOKEN`。
 - 生效顺序：环境变量（`env`）> `~/.multi-search/keys.json`（`keys_file`）。同一 provider 不跨来源合并：环境变量存在时不再读取文件，多 Key 轮换列表也不会拼接。
-- Twitter/X Cookie 只有文件模式：`TWITTER_COOKIES_PATH` > 配置中的 `twitter_cookies_path` > keys 文件中的 `twitter` 条目。Cookie 文件支持 `{name: value}` 对象、浏览器插件导出的 `[{name, value, domain?}]` Cookie 列表（及顶层无 `auth_token` 时的 `{"cookies": ...}` 包装）；列表只保留 `x.com` / `twitter.com` 域条目（同名时 `x.com` 优先）并规整为含 `auth_token` 与 `ct0` 的 `{name: value}` 对象。桌面端“Cookie 导入”页把选定的 Cookie JSON 校验并规整为 `{name: value}` 对象后写入 `~/.multi-search/twitter-cookies.json`（0600），同时写入 `twitter_cookies_path`；删除只移除这份副本。旧设置中的 `twitter_cookies_mode` 被忽略。协议见 [Cookie 协议](desktop/src-tauri/COOKIE-PROTOCOL.md)。
+- Twitter/X Cookie 只有文件模式：`TWITTER_COOKIES_PATH` > 配置中的 `twitter_cookies_path` > keys 文件中的 `twitter` 条目。Cookie 文件支持 `{name: value}` 对象、浏览器插件导出的 `[{name, value, domain?}]` Cookie 列表（及顶层无 `auth_token` 时的 `{"cookies": ...}` 包装）；列表只保留 `x.com` / `twitter.com` 域条目（同名时 `x.com` 优先）并规整为含 `auth_token` 与 `ct0` 的 `{name: value}` 对象。Python 与 Rust 侧 Cookie 文件读取均实施 64 KiB 上限及普通文件、非阻塞、不跟随符号链接校验（受管副本写盘若格式化后超限则回退紧凑 JSON）。桌面端「08 Cookie 导入」页把选定的 Cookie JSON 校验并规整为 `{name: value}` 对象后写入 `~/.multi-search/twitter-cookies.json`（0600），同时写入 `twitter_cookies_path`；删除只移除这份副本。旧设置中的 `twitter_cookies_mode` 被忽略。协议见 [Cookie 协议](desktop/src-tauri/COOKIE-PROTOCOL.md)。
 
 ```text
 BRAVE_SEARCH_API_KEY / BRAVE_API_KEY
@@ -258,7 +258,10 @@ TWITTER_COOKIES_PATH
 
 ```powershell
 # 在仓库根目录或已安装环境中运行
-python -m multi_search_mcp.src.state.mark_exhausted <jina-key>
+# 禁止通过命令行位置参数传入明文 Key；请用 stdin（终端下无回显）或本地引用
+python -m multi_search_mcp.src.state.mark_exhausted --stdin
+python -m multi_search_mcp.src.state.mark_exhausted --fingerprint sha256:<8hex>
+python -m multi_search_mcp.src.state.mark_exhausted --key-id jina:<16hex>
 ```
 
 ## 服务商余额与登录
@@ -316,14 +319,14 @@ python -m multi_search_mcp.src.state.mark_exhausted <jina-key>
 - 桌面端「05 用量」一列一行一家服务商：收起只显示合计进度条与百分比、「N 个账号 · M 个 Key」和一句提醒；展开后按「账号 → Key」两级列出进度条，再加走势、配速与本机调用。
 - CLI 不加 `--refresh` 只读本机数据，不发任何网络请求；加 `--refresh` 先按 `balance` 的规则（含各插件缓存时长）查询一次余额并写入历史。桌面应用运行时会在启动后自动更新已配置服务商的余额，此后每 10 分钟更新一次；无需停留在用量页。休眠恢复后若已过期会补刷一次，请求串行执行、失败后等下一周期，不密集重试。用量页显示自动刷新间隔和最近更新时间，保留手动刷新。退出应用后停止定时刷新；额度刷新只使用已保存的凭据，不打开 Chrome、不触发调试授权，搜索流程也不触发余额查询。
 - 本机调用次数是「本机统计」，只统计本机实际发出的调用，不等于服务商侧的计费次数（服务商内部重试、一次请求扣多个积分等都不计入）。`--no-state` 的搜索不写统计；写入失败不影响搜索结果和退出码。
-- 用量库位于 `~/.multi-search/usage.sqlite`（Unix 上 0600），只存本机数据；余额历史与本机调用统计都保留 30 天，过期行在每次写入时顺带删除。库不可读时历史与调用为空并给出 `usage_error`，命令仍退出 0。
+- 用量库位于 `~/.multi-search/usage.sqlite`（Unix 上 0600），只存本机数据；新建库先在同目录临时文件完成 WAL、建表与 `PRAGMA user_version = 1` 再通过 `os.link` 原子发布（避免并发读到 0 字节文件），写入前校验 `user_version`（`0..1`）并在写事务内复查。余额历史与本机调用统计都保留 30 天，过期行在每次写入时顺带删除。库不可读或版本不兼容时历史与调用为空并给出 `usage_error`，命令仍退出 0。
 
 ### 登录与退出
 
 `multi-search login <provider> [--method api|oauth|chrome] [--credential <entry>] [--account <id>] [--format json|human|markdown|jsonl|text] [--no-browser] [--timeout <秒>]`（`json`/`human`/`markdown`/`text` 用于 api，`jsonl`/`text` 用于 oauth / chrome）
 
 - `--method api`（默认）：先校验 `--format`（不支持 `jsonl`，非法格式以退出码 2 拒绝且不读 stdin、不写文件、不探测余额）；随后从 stdin 读取一行 Key，终端下不回显；写入 `~/.multi-search/keys.json` 的对应条目，保留其他条目，已有相同 Key 不重复追加。插件支持余额时会立即查一次并输出（只用于确认，失败不回滚已保存的 Key）。Exa 的余额管理 Key 用 `--credential exa_admin` 保存，环境变量 `EXA_SERVICE_KEY` 优先。`--account <id>`（仅 api）在写入后把该 Key 挂到指定账号，缺省进默认账号。
-- `--method oauth`：逐行输出事件，默认 text；`--format jsonl` 输出 `open_url` / `waiting` / `complete` / `error` 对象（存储或运行时异常也以结构化 `error` 事件输出并退出 1）。`--no-browser` 只输出 URL，不打开浏览器。Firecrawl 用 PKCE 浏览器授权，换到的 API Key 写入 `keys.json` 的 `firecrawl` 条目；Parallel 用 RFC 8628 设备码，得到只用于查余额的 Account API 令牌，写入 `~/.multi-search/oauth.json` 的 `parallel_account` 条目。默认超时 300 秒。
+- `--method oauth`：逐行输出事件，默认 text；`--format jsonl` 输出 `open_url` / `waiting` / `complete` / `error` 对象（存储或运行时异常也以结构化 `error` 事件输出并退出 1）。`--no-browser` 只输出 URL，不打开浏览器。Firecrawl 用 PKCE 浏览器授权，换到的 API Key 写入 `keys.json` 的 `firecrawl` 条目；Parallel 用 RFC 8628 设备码，得到只用于查余额的 Account API 令牌，写入 `~/.multi-search/oauth.json` 的 `parallel_account` 条目。桌面端收到 `complete` 事件后给予最长 20 秒的退出宽限期，以便 Firecrawl 等登录后余额探测自然完成（出错事件仍立即终止；Unix 终止直接调用 `kill(-pgid, SIGKILL)` 回收进程组）。默认超时 300 秒。
 - `--method chrome`：仅用于 Brave / Exa 的控制台会话。连接已授权的 Chrome，在其中打开固定服务商页面并取得该站点会话；验证额度接口成功后保存，逐行输出 `waiting` / `complete` / `error`（`--format jsonl` 下存储或运行时异常同样输出结构化 `error` 事件并退出 1）。默认超时 300 秒，可取消；不申请或创建搜索 Key。`--no-browser` 不再调用系统打开链接的命令，登录标签页仍由已授权的 Chrome 连接创建。
 - `multi-search logout <provider> [--credential <entry>] [--method api|chrome]` 每次只删除选定存储中的一个条目。Parallel 的 `parallel_account` 会先调用 revoke 再删除。目标不存在时返回 `removed: false`，不视为错误。
   - `logout brave` 和 `logout exa` 默认删除对应的搜索 Key 条目。加 `--method chrome` 只清除本机控制台会话，保留所有 API Key，不会退出浏览器或修改环境变量。
@@ -375,7 +378,7 @@ flowchart LR
 术语固定如下：
 
 - **Service 服务层**：`multi_search_mcp/src/service.py` 是对外 facade；实现按职责拆在 `search/candidates.py`（候选搜索）、`search_web.py`（搜索+抓取编排）、`scrape/fetch.py`（抓取）、`read.py`（缓存读取）、`multi_search.py`（兼容展示）、`diagnostics.py`（诊断）、`state/runtime.py`（配置、凭据与 Cookie 模式的运行时装配）等模块，CLI 只做参数适配。
-- **Candidate normalization / RRF**：`multi_search_mcp/src/search/candidate.py`，保守归一化 URL，先在每个 query 内融合 provider 排名；有 `expand` 时再融合 query 排名。固定 `k=40`、无中间窗口；分数相同按 canonical URL 排序。归一化时路径中连续的 `/` 合并为一个、去掉路径末尾的 `/`，并去掉追踪和仅用于显示的参数（`utm_*`、`fbclid`、`highlight`、`featured_on` 等），未知业务参数保留。取前 15 条时每个网站（去掉 `www.` 的主机名）最多 `max_results_per_site` 条（默认 3，可设 1–15，15 即不限；桌面端「05 搜索设置 → 默认路由与全局超时」可改），超出的页面排到其他网站之后，其他网站候选不够时才补回。`ranking.mode="rrf_model"` 时融合先扩展到 `candidate_limit` 条供模型重排，重排或回退后再按同样的网站上限截取前 15 条。
+- **Candidate normalization / RRF**：`multi_search_mcp/src/search/candidate.py`，保守归一化 URL，先在每个 query 内融合 provider 排名；有 `expand` 时再融合 query 排名。固定 `k=40`、无中间窗口；分数相同按 canonical URL 排序。归一化时路径中连续的 `/` 合并为一个、去掉路径末尾的 `/`，并去掉追踪和仅用于显示的参数（`utm_*`、`fbclid`、`highlight`、`featured_on` 等），未知业务参数保留。取前 15 条时每个网站（去掉 `www.` 的主机名）最多 `max_results_per_site` 条（默认 3，可设 1–15，15 即不限；桌面端「06 搜索设置 → 默认路由与全局超时」可改），超出的页面排到其他网站之后，其他网站候选不够时才补回。`ranking.mode="rrf_model"` 时融合先扩展到 `candidate_limit` 条供模型重排，重排或回退后再按同样的网站上限截取前 15 条。
 - **SourceRegistry / ContentStore**：短期 SQLite 状态。前者把本次响应的 `source_id` 映射到 URL；后者按 TTL、单条/总容量限制保存正文并以内容哈希去重。provider 的 retention policy 可禁止保存结果、摘要或正文。
 
 同 canonical URL、相同来源集合、显式后端顺序及凭据上下文的有效抓取正文可跨响应复用，每次响应仍生成独立 `source_id`。关联新 ID 不延长原正文 TTL；来源策略更严格时服从当前限制。不同来源上下文（包括 direct 与搜索来源）、provider 预取正文及旧的无复用元数据缓存不跨 ID 混用。凭据上下文只存 SHA-256 摘要；旧缓存仍可按原 ID 读取。SQLite 首次运行自动兼容增加 URL/scope 字段与索引。
@@ -474,7 +477,7 @@ CLI 使用相同 Core：`multi-search search [选项] -- '<query>'`（选项写�
 | `use_state` | true | 是否使用 SQLite key 状态与站点抓取器记忆 |
 | `ranking` | — | 本次请求的重排配置覆盖（dict，键同配置块 `ranking`）；`None` 时用配置值，默认纯 RRF |
 
-站点抓取记忆使用目标 URL 的标准 `hostname` 作为站点键：忽略 userinfo 和端口，主机名按小写处理；保留完整 IPv6 地址；继续去掉一个 `www.` 前缀，并保留 GitHub 的路径分组。知乎只有精确的 `zhihu.com` 或真正的 `.zhihu.com` 子域会归入 `zhihu.com`，例如 `evilzhihu.com` 保持独立。CLI 的 `site stats`、`site set-preference` 和 `site reset` 使用该站点键（兼容适配器中的同名函数只是调用同一 Core 操作）；带 `site` 的 reset 只删除该键的统计和抓取尝试，省略时才清空全部站点。修复前由错误键聚合的历史行（例如截断的 IPv6 键）无法可靠还原归属，不自动猜测迁移或全表清理；需要处理时先查看统计，再用既有 reset 定向删除明确的旧键。
+站点抓取记忆使用目标 URL 的标准 `hostname` 作为站点键：忽略 userinfo 和端口，主机名按小写处理；裸 IPv6 地址统一按小写 RFC 5952 规范化（两端均接受裸 IPv6 与下划线标签，拒绝括号、zone/scope ID、端口、控制字符及 GitHub 四个分类外的任意路径）；继续去掉一个 `www.` 前缀，并保留 GitHub 的路径分组。知乎只有精确的 `zhihu.com` 或真正的 `.zhihu.com` 子域会归入 `zhihu.com`，例如 `evilzhihu.com` 保持独立。CLI 的 `site stats`、`site set-preference` 和 `site reset` 使用该站点键（兼容适配器中的同名函数只是调用同一 Core 操作）；带 `site` 的 reset 只删除该键的统计和抓取尝试，省略时才清空全部站点。修复前由错误键聚合的历史行（例如截断的 IPv6 键）无法可靠还原归属，不自动猜测迁移或全表清理；需要处理时先查看统计，再用既有 reset 定向删除明确的旧键。
 
 `fetch_source` 通过 `source_id` 或 `url` 选择一页，支持 `backends`、`max_chars`、`full_content`、`timeout`、`use_state`。`full_content` 默认 `False`，保留现有 `max_chars` 行为（默认 20000，显式值限制在 1–20000）；设为 `True` 时覆盖 `max_chars`，一次返回全部已取得文本。CLI 对应 `fetch --full-content`。`read_source` 通过 `source_id` 读取缓存，支持 `keyword`、`offset`、`limit`；单次最多 8000 字符，用于定向查证。
 
@@ -511,7 +514,7 @@ JSON 配置支持 `disabled_sources`（默认为 `[]`）用来全局关闭某些
 | `candidate_limit` | `50` | 整数 10–200，超出即报错 | 进入重排的融合候选数；不足时全部候选参与。 |
 | `batch_size` | `20` | 整数 1–50，超出即报错 | 每批送模型打分的候选数；任一批失败即整段回退。 |
 | `rerank_timeout` | `10` | 数值 1–60（秒），超出即报错 | 重排阶段的总时间预算。 |
-| `model_weight` | `0.5` | 数值 0–1，超出即报错 | 模型分在综合排序中的份额，其余给 RRF；`1` 只按模型排序，`0` 保持 RRF 顺序。桌面端「05 搜索设置 → 模型重排」用滑块调整。 |
+| `model_weight` | `0.5` | 数值 0–1，超出即报错 | 模型分在综合排序中的份额，其余给 RRF；`1` 只按模型排序，`0` 保持 RRF 顺序。桌面端「06 搜索设置 → 模型重排」用滑块调整。 |
 
 上述区间由 core（`rerank.py` 的 `CANDIDATE_LIMIT_RANGE` / `BATCH_SIZE_RANGE` / `RERANK_TIMEOUT_RANGE` / `MODEL_WEIGHT_RANGE`）硬校验，与桌面端设置页的上下界一致，二者接受的配置相同。`mode="rrf_model"` 却没有 `base_url` 或 `model` 是配置错误，不会静默回退。API 密钥**不是** `ranking` 的键。`mode="rrf_model"` 时对 `ranking` 严格校验：未知键、错误类型、越界值是 `ConfigError`（CLI 退出码 1，Python 适配层报 `invalid_request`），不会静默忽略或回退；`mode="rrf"`（关闭重排）时只校验 `mode`，块内其余字段被忽略，旧版本或手改留下的未知键不会让 CLI 启动失败。桌面端保存时只写入已知 `ranking` 键、丢弃未知字段，重新保存即可自愈；`doctor` 在发出任何搜索请求前解析并校验 `ranking`，坏配置在诊断时就暴露。按评审结论刻意不提供的键：`rrf_k`（RRF 常数固定 40 且计入快照指纹，可调会使全部已冻结评测资产失效）、`top_k`（输出恒为前 15 条）、`keep_per_source`（每源召回只有 10–20 条时恒为死配置）。
 
@@ -568,7 +571,7 @@ Provider 参考文档和现行/历史文档分类见 [docs/README.md](docs/READM
 
 ### 想看一次搜索内部到底发生了什么？
 
-在桌面端「05 搜索设置 → 搜索详情记录」打开「记录搜索详情」（默认关闭），之后的搜索（包括 Agent 发起的）都会被记录；点「打开日志页面」，桌面端用受管 CLI 在后台启动日志服务并用系统默认浏览器打开（Linux 走 `xdg-open`），关闭桌面端时服务停止；浏览器打不开时页面仍显示日志地址供手动复制，服务持续到窗口关闭。不用桌面端时，也可以运行 `multi-search logs serve --open`（默认端口 8765，`--port` 可换）。左侧是搜索记录，记录列表按编号直接定位对应 `run_id` 的文件，详情只读取该文件；没有 `cli_exit` 且日志不再更新的记录显示「中断（没有结束记录）」，与仍在运行的搜索区分。点进一次搜索能看到时间线、用了哪条路由、执行了哪些搜索词、调用了哪些搜索器及其耗时和返回结果、结果如何排序（各源排名、RRF 分、重排分），以及每个页面依次试了哪些抓取后端。服务只监听 127.0.0.1、只读日志，只接受本机 Host 头。
+在桌面端「06 搜索设置 → 搜索详情记录」打开「记录搜索详情」（默认关闭），之后的搜索（包括 Agent 发起的）都会被记录；点「打开日志页面」，桌面端用受管 CLI 在后台启动日志服务并用系统默认浏览器打开（Linux 走 `xdg-open`），关闭桌面端时服务停止；浏览器打不开时页面仍显示日志地址供手动复制，服务持续到窗口关闭。不用桌面端时，也可以运行 `multi-search logs serve --open`（默认端口 8765，`--port` 可换）。左侧是搜索记录，记录列表按编号直接定位对应 `run_id` 的文件，详情只读取该文件；没有 `cli_exit` 且日志不再更新的记录显示「中断（没有结束记录）」，与仍在运行的搜索区分。点进一次搜索能看到时间线、用了哪条路由、执行了哪些搜索词、调用了哪些搜索器及其耗时和返回结果、结果如何排序（各源排名、RRF 分、重排分），以及每个页面依次试了哪些抓取后端。服务只监听 127.0.0.1、只读日志，只接受本机 Host 头。
 
 开关保存为设置里的 `debug_log`。开启时 `search` 和 `fetch` 每次调用单独写一个文件到 `~/.multi-search/logs/runs/`（目录 0700、文件 0600），只保留最近 200 次且不超过 7 天。环境变量 `MULTI_SEARCH_DEBUG_LOG=1`/`0` 可临时覆盖设置；`--debug-log PATH` 或 `MULTI_SEARCH_DEBUG_LOG=<path>` 改为追加到指定文件，不参与自动清理，可用 `logs serve --path <文件或目录>` 查看。记录里的查询词是调用方（通常是 Agent）交给 CLI 的查询和 `--expand` 改写；用户最初的提问不会传给 CLI，所以记录不到。日志是逐行 JSON，同一次调用共享 `run_id`，主要事件：
 
@@ -583,7 +586,7 @@ Provider 参考文档和现行/历史文档分类见 [docs/README.md](docs/READM
 | `fetch_source` / `fetch_failed` / `fetch_stage_done` | 每个 URL 正文的来源（缓存命中、搜索源自带正文或抓取）、耗时、长度和正文预览 |
 | `search_response` / `cli_exit` | 最终返回的结果、正文预览、错误和总耗时 |
 
-正文预览默认截取 2000 字符，可用 `MULTI_SEARCH_DEBUG_LOG_BODY_CHARS` 调整。Key 不会写入日志，错误文本按与输出相同的规则脱敏，覆盖 `client_secret`、`password`、`signature`、`cookie` 等参数名；但日志包含查询词和网页内容，分享前请自行检查。
+正文预览默认截取 2000 字符，可用 `MULTI_SEARCH_DEBUG_LOG_BODY_CHARS` 调整。Key 不会写入日志，桌面端脱敏按凭据结构采集秘密（排除账号名、profile、Jina 元数据等非秘密字段，同时覆盖 `EXA_SERVICE_KEY`、`STACKEXCHANGE_KEY` 与 Cookie 头逐项值），CLI 与错误文本按相同规则脱敏（覆盖 `Authorization` Basic/Token、`Cookie`/`Set-Cookie`、`client_secret`、`password`、`signature` 等）；但日志包含查询词和网页内容，分享前请自行检查。
 
 ## 开发验证
 
@@ -600,9 +603,9 @@ GitHub Actions（`.github/workflows/test.yml`）在每次 push / PR 上运行：
 - `python`：Linux/Windows/macOS × Python 3.10/3.14，非 editable 安装后跑 smoke、隔离回归、`scripts/` 测试和文档出处检查。
 - `locked-regression`：同一矩阵按提交的 `uv.lock` 执行 `uv sync --locked` 后跑回归与文档出处检查，锁文件与依赖漂移会直接失败。
 - `desktop-js`：`npm ci` 后跑 DOM/UI 测试和 `npm run typecheck`。
-- `desktop-rust`（Windows）与 `desktop-macos`（macOS）：按 `rust-toolchain.toml` 安装工具链，`--features test-fixtures,ts`、install boundary 与 `install_release_boundary` 覆盖全部测试目标，其中 `install_platform` 显式登记（本 crate 关闭自动发现），分别验证 Windows 与 macOS 的安装、更新、回滚和卸载。Windows 侧另由 `scripts/rust_ci_matrix.py` 在一次性 profile 与网络防护下跑 Rust ↔ Python interop 矩阵和 `tauri.check.conf.json` overlay 检查。overlay 与 fixture 测试都不构造真实 bundle，不替代真实安装器、原生窗口动态 ACL 或发布验收。
+- `desktop-rust`（Windows）、`desktop-linux`（Linux）与 `desktop-macos`（macOS）：按 `rust-toolchain.toml` 安装工具链，`--features test-fixtures,ts`、install boundary 与 `install_release_boundary` 覆盖全部测试目标，其中 `install_platform` 显式登记（本 crate 关闭自动发现），分别验证三平台的安装、更新、回滚和卸载。Windows 侧另由 `scripts/rust_ci_matrix.py` 在一次性 profile 与网络防护下跑 Rust ↔ Python interop 矩阵和 `tauri.check.conf.json` overlay 检查。overlay 与 fixture 测试都不构造真实 bundle，不替代真实安装器、原生窗口动态 ACL 或发布验收。
 
-已签名的 Windows 安装包由手动触发的 `.github/workflows/release.yml` 构建。macOS 的受管 bundle 用 `python scripts/build_cli_release.py --target macos` 构建，运行时为锁定的 python-build-standalone arm64 CPython；当前对 Mach-O 做本地 ad-hoc 签名，可本机运行，但**未**做 Developer ID 签名与公证，因此不构成可分发的 Gatekeeper 通过产物。2026-10-22 修复轮次的验证边界与延期项见 [最终独立复验](docs/independent-review-final-2026-10-22.md)。
+发布工作流包括手动签名 Windows 安装包工作流 `.github/workflows/release.yml` 和标签（`v*.*.*`，严格要求 `github.ref_type == 'tag'`）触发的跨平台发布工作流 `.github/workflows/desktop-release.yml`；两者统一经由 `scripts/prepare_desktop_release.py`（阶段：`validate` / `prepare-draft` / `inputs` / `bundle` / `package-artifacts` / `publish`）管理版本校验、锁依赖离线预热、签名配置、SHA-256 校验和、`signtool verify /pa` 报告与上传。工作流默认 `contents: read` 且 checkout 使用 `persist-credentials: false`（仅 `prepare` / `publish` 任务具备写权限）；Windows 签名秘密仅注入实际签名步骤（`strip_signing_env()` 隔离非签名子进程），并将 Cargo 编译（`tauri build --no-bundle --no-sign`）与 NSIS 打包签名（`tauri bundle`）拆开；工具定位与发布校验仅接收布尔配置标记并拒绝仅配密码无证书的不完整配置，发布阶段逐项复核 `signature-verification-windows.json` 与草稿状态（禁用 `--clobber`，同摘要跳过以支持安全重跑）。macOS 的受管 bundle 用 `python scripts/build_cli_release.py --target macos` 构建，运行时为锁定的 python-build-standalone arm64 CPython；当前对 Mach-O 做本地 ad-hoc 签名，可本机运行，但**未**做 Developer ID 签名与公证，因此不构成可分发的 Gatekeeper 通过产物。2026-10-22 修复轮次的验证边界与延期项见 [最终独立复验](docs/independent-review-final-2026-10-22.md)。
 
 ### 为什么结果里没有 Twitter/X？
 
@@ -615,4 +618,3 @@ Twitter/X 需要 `xkit-py==3.0.1`（随项目自动安装）和含 `auth_token` 
 ## License
 
 [MIT](LICENSE)
-

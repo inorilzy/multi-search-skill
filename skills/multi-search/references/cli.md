@@ -5,7 +5,7 @@ The CLI runs Core directly; no MCP server or MCP client configuration is needed.
 
 ## Install
 
-Version 0.4.1 is released. From the repository root, run:
+Current package version is 0.4.3 (matching the desktop manifests; online release status is not verified here). From the repository root, run:
 
 ```sh
 uv tool install --force .
@@ -23,8 +23,9 @@ terminal. Without uv, use a virtual environment and `python -m pip install .`
 from the checkout, then `python -m multi_search_mcp.cli --help`.
 
 Provider keys resolve once per provider: environment variables, then the
-plaintext keys file `~/.multi-search/keys.json` (owner-only, mode 0600; `~` is
-`USERPROFILE` on Windows and `HOME` elsewhere). The desktop app writes that same
+plaintext keys file `~/.multi-search/keys.json` (owner-only, mode 0600; `~`
+resolves via non-empty `USERPROFILE`, then `HOME`, then `HOMEDRIVE`+`HOMEPATH`,
+then OS home across platforms). The desktop app writes that same
 file. When it is missing and the old `~/.search-keys.json` exists, the old file
 is copied there once and is never modified; afterwards only the new file is
 read. A keys file that is not valid JSON is an error. No credentials belong in
@@ -41,7 +42,8 @@ JSON object, a browser-extension export list `[{name, value, domain?}]` (keeping
 `x.com` / `twitter.com` entries, preferring `x.com` on duplicate names), or a
 `{"cookies": ...}` wrapper when the top-level object has no `auth_token`; the
 normalized map must include non-empty `auth_token` and `ct0`. A legacy
-`twitter_cookies_mode` setting is ignored.
+`twitter_cookies_mode` setting is ignored. Cookie file reads enforce a 64 KiB
+cap with regular-file, non-blocking, no-follow checks.
 
 CLI installations include `xkit-py==3.0.1` from PyPI automatically via
 `pyproject.toml`. In a checkout, `uv sync --locked` installs all dependencies
@@ -209,7 +211,7 @@ Prefer these over the legacy Python adapter module, which only forwards to Core.
 
 ## Search traces
 
-The user's `debug_log` setting (desktop page 05, "记录搜索详情", off by default)
+The user's `debug_log` setting (desktop page 06, "搜索设置" → "记录搜索详情", off by default)
 records each `search` / `fetch` run to `~/.multi-search/logs/runs/`: the query
 and `--expand` variants as passed, the route and active sources, per-provider
 timing and results, the fusion and rerank order, and every scrape backend

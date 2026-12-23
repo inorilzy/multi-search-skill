@@ -97,8 +97,8 @@ jobs:
 
   desktop-rust:
     name: Desktop Rust tests
-    # The desktop app targets Windows: credential store, DPAPI, Job Objects, user PATH and the
-    # pinned x86_64-pc-windows-msvc toolchain (rust-toolchain.toml) only exist there.
+    # The desktop app is cross-platform (Windows, macOS, Linux; legacy SQLite DPAPI entries are no longer read).
+    # This job covers Windows-specific checks: Job Objects, registry user PATH, junctions, and rust_ci_matrix.py.
     runs-on: windows-latest
     timeout-minutes: 45
     env:

@@ -13,7 +13,7 @@
 | [desktop-release-0.4.1.md](desktop-release-0.4.1.md) | 三平台桌面版 0.4.1 的安装、打包修复与验证边界。 |
 | [desktop-release-0.4.0.md](desktop-release-0.4.0.md) | 三平台桌面版 0.4.0 的安装包、签名状态与验证边界。 |
 | [glossary.md](glossary.md) | 搜索、来源、路由、正文、缓存、Key 状态的术语和接口约定；「代码出处」列由 `scripts/check_glossary_paths.py` 在 CI 中逐项校验。 |
-| [route-capability-table.md](route-capability-table.md) | 路由发现、路由组 JSON / id / description 规则与超时优先级；内置搜索源组合与能力。 |
+| [route-capability-table.md](route-capability-table.md) | 路由发现、路由组 JSON / id / description 规则与超时（1–90s；单后端/重排 1–60s）优先级；内置搜索源组合与能力。 |
 | [CLI 指南](../skills/multi-search/references/cli.md) | 实际 CLI 用法、shell 安全规则、动态路由选择与抓取链配置（不另建重复的 docs/cli.md）。 |
 | [Twitter Cookie 导入协议](../desktop/src-tauri/COOKIE-PROTOCOL.md) | 文件模式 Cookie 导入的校验、IPC 契约与威胁边界。 |
 | [source-tracing-validation.md](source-tracing-validation.md) | 原文追踪验收流程：用 Skill 驱动一次可复核的来源链。 |
@@ -43,7 +43,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [review-1bdadd8.md](review-1bdadd8.md) | 针对提交 `1bdadd8` 的全仓多模型审查清单（历史审查与问题来源，非现行规范；含独立处理状态跟踪区）。 |
+| [review-1bdadd8.md](review-1bdadd8.md) | 针对提交 `1bdadd8` 的全仓多模型审查清单（历史审查与问题来源，非现行规范；含前三批及后续剩余项独立处理状态跟踪区）。 |
 | [candidate-first-release.md](candidate-first-release.md) | 0.4.0 发布说明；仍描述 MCP 入口，仅作历史发布语境。 |
 | [legacy-skill.md](legacy-skill.md) | 旧版 Skill 与调用方式存档。 |
 | [legacy-scrape-cleanup-2026-09-12.md](legacy-scrape-cleanup-2026-09-12.md) | 旧抓取链清理记录。 |
