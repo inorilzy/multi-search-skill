@@ -142,25 +142,40 @@ class PrivacyMigrationConcurrencyTests(unittest.TestCase):
 
             ready = threading.Event()
             release = threading.Event()
+            released = threading.Event()
 
             def hold_write_lock():
                 conn = sqlite3.connect(str(db), timeout=10)
-                conn.execute("PRAGMA busy_timeout=10000")
-                conn.execute("BEGIN IMMEDIATE")
-                ready.set()
-                release.wait(timeout=5)
-                conn.execute("ROLLBACK")
-                conn.close()
+                try:
+                    conn.execute("PRAGMA busy_timeout=10000")
+                    conn.execute("BEGIN IMMEDIATE")
+                    ready.set()
+                    release.wait(timeout=5)
+                finally:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    conn.close()
+                    released.set()
+
+            def assert_write_lock_held():
+                probe = sqlite3.connect(str(db), timeout=0)
+                try:
+                    probe.execute("PRAGMA busy_timeout=0")
+                    with self.assertRaises(sqlite3.OperationalError):
+                        probe.execute("BEGIN IMMEDIATE")
+                finally:
+                    probe.close()
 
             holder = threading.Thread(target=hold_write_lock)
             holder.start()
-            ready.wait()
+            self.assertTrue(ready.wait(timeout=5))
             orig_timeout = state_store_mod.BUSY_TIMEOUT_SECONDS
             # Short busy timeout: if SiteScraperMemory still took BEGIN IMMEDIATE,
             # every worker would fail with OperationalError: database is locked.
             state_store_mod.BUSY_TIMEOUT_SECONDS = 0.05
             try:
-                barrier = threading.Barrier(8)
+                assert_write_lock_held()
+                barrier = threading.Barrier(8, timeout=5)
 
                 def open_memory(_):
                     barrier.wait()
@@ -168,20 +183,20 @@ class PrivacyMigrationConcurrencyTests(unittest.TestCase):
                     SiteScraperMemory(store)
                     return time.perf_counter() - t0
 
-                def release_later():
-                    time.sleep(0.25)
-                    release.set()
-
-                releaser = threading.Thread(target=release_later)
-                releaser.start()
                 with ThreadPoolExecutor(max_workers=8) as pool:
                     elapsed = list(pool.map(open_memory, range(8)))
-                releaser.join()
+
+                # All workers must finish while the holder still owns the write lock.
+                self.assertFalse(released.is_set())
+                self.assertTrue(holder.is_alive())
+                assert_write_lock_held()
             finally:
                 state_store_mod.BUSY_TIMEOUT_SECONDS = orig_timeout
                 release.set()
-                holder.join()
+                holder.join(timeout=5)
 
+            self.assertTrue(released.is_set())
+            self.assertFalse(holder.is_alive())
             self.assertLess(max(elapsed), 0.2)
 
     def test_unmigrated_store_migrates_exactly_once_under_concurrency(self):
