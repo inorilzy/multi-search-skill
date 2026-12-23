@@ -12,7 +12,7 @@
 
 ## 处理状态跟踪
 
-本区独立于下方历史审查快照，用于记录各批次的实际处理与验收状态。第一批处理 P0，第二批按对话约定处理 M01、M02、M03、M12，第三批自第二批已验收提交 `eefca6ee` 继续，处理 M04、M05、M07（M07a/b）、M08、M09（M09a/b）、M10（M10a/b）、M11（M11a/b/c）（排除 M06 及后续低优先级与待验证项）。其余项见本区末表。
+本区独立于下方历史审查快照，用于记录各批次的实际处理与验收状态。第一批处理 P0，第二批按对话约定处理 M01、M02、M03、M12，第三批自第二批已验收提交 `eefca6ee` 继续，处理 M04、M05、M07（M07a/b）、M08、M09（M09a/b）、M10（M10a/b）、M11（M11a/b/c），第四、五批及本轮（自 `f17847c` 至 `62c9f63` 加本文档提交）完成 M06（M06a/b/c）、L01a/b、L02、L03a/b、L04、L05、L06a–h、L07、V01a/b、V02、V03a/b、V04–V07 以及 E01–E08 裁决复核。**独立最终验收尚未完成，本区不预宣告终验通过。**
 
 > **第一批阶段记录：** 三个 P0 修复及补充加固提交均已合入集成分支（基准 `b4ddeef` 至 `98013ae`，共 12 个代码/测试变更文件及本跟踪清单，未混入 M01–M12、L01–L07 或 V01–V07 的后续批次代码修改）。H01/H03 的 macOS 本机 Rust 单元及集成测试已完成复测通过（158/158），Windows/Linux 平台专项与真实宿主端到端仍未运行；独立最终验收尚未完成，本区**不预宣告最终验收通过**。
 
@@ -188,14 +188,103 @@ npm --prefix desktop test
 npm --prefix desktop run typecheck
 ```
 
-### 其余审查项跟踪（前三批未修）
+### 第四、五批及剩余审查项跟踪（基准 `f17847c`，集成分支 `62c9f63` + 本 `docs` 提交）
 
-| 分类 | 包含编号与子项 | 当前状态 | 说明 |
+本节逐项登记 `M06a–c`、全部 16 个 `L`、全部 9 个 `V` 及全部 8 个 `E` 的实际处置、提交哈希、回归测试与未测边界。前三批记录与下方历史审查正文（一至十）原样保留。**说明**：本 `docs` 工单的 handoff 上下文中未附 `exclusions` 等 7 份上游 `report.md` 原文（仅截断列表与 `omitted: 7`）；以下各条结论均直接对照本工作树 `git log` 提交信息、源码与实测结果核验记录，不对未直接运行或未附原文的报告作虚构引用。**本轮独立最终验收尚未完成，不预报终验通过。**
+
+#### 1. 中影响剩余项（M06a–c）
+
+| 编号 | 提交（集成） | 实际处置与关键变更 | 回归测试与边界 |
 |---|---|---|---|
-| **中影响（M06）** | M06（M06a、M06b、M06c） | 仅记录（第三批明确排除，暂不修改） | Windows 签名发布与权限配置，留待后续批次处理 |
-| **低影响与维护（L01–L07）** | L01（L01a、L01b）、L02、L03（L03a、L03b）、L04、L05、L06（L06a、L06b、L06c、L06d、L06e、L06f、L06g、L06h）、L07 | 仅记录（暂不修改） | 留待后续批次处理 |
-| **待验证风险（V01–V07）** | V01（V01a、V01b）、V02、V03（V03a、V03b）、V04、V05、V06、V07 | 仅记录（待专项验证） | 尚缺运行证据，本轮不改代码 |
-| **排除项与分歧裁决（E01–E08）** | E01、E02、E03、E04、E05、E06、E07、E08 | 已归档（不作缺陷处理） | 保留裁决与范围澄清依据 |
+| **M06a** | `0d6aac1`（`9fe1894`）+ 补修 `753cca1`（`88265fe`） | 统一 `.github/workflows/release.yml` 与 `desktop-release.yml` 走 `scripts/prepare_desktop_release.py`（`validate` / `prepare-draft` / `inputs` / `bundle` / `package-artifacts` / `publish`）：暂存安装包、LF `SHA256SUMS-<target>.txt` 与 `signature-verification-windows.json` 并通过 `upload-artifact` v7.0.2 保存。补修 `753cca1`：强制 `RELEASE_REF_TYPE='tag'` 及 `github.ref_type == 'tag'`（阻止同名分支触发草稿复用）；发布前与每次上传前复核草稿状态，移除 `--clobber`，同摘要跳过以支持安全重跑并拒绝冲突覆盖；严格校验签名报告 schema、目标、版本、状态/工具组合、哈希与 `cli_launcher` 记录（防止缺失字段或无签名降级）。 | `tests/test_release_workflows.py`、`tests/test_release_contract.py`、`scripts/test_build_inputs.py`。**未测（`NOT_RUN`）**：真实 GitHub Actions 远端触发、真实 Windows `signtool` 签名与安装包发布。 |
+| **M06b** | `0d6aac1`（`9fe1894`）+ 补修 `753cca1`（`88265fe`） | 将 `WINDOWS_SIGN_CERT_BASE64` / `WINDOWS_SIGN_CERT_PASSWORD` / `WINDOWS_SIGN_TIMESTAMP_URL` 收窄到 Windows 签名步骤（CLI bundle 与 NSIS 打包签名），移除非 Windows 矩阵与安装/测试步骤对秘密的继承。补修 `753cca1`：在 `scripts/build_inputs.py` 新增 `strip_signing_env()`，对 `check_rustc`、`compile_launcher`、`_uv_install`/`install_runtime`、无签名 `build_cli_release.py` 及 CLI `--version` 探测剔除签名环境变量；拆分 `tauri build --config ../dist/windows-bundle.conf.json --no-bundle --no-sign -- --locked` 与 `tauri bundle --config ../dist/windows-bundle.conf.json --bundles nsis`；工具定位与发布校验仅接收布尔配置标记，拒绝「仅配密码无证书」的半配置，无签名步骤严格要求 `configured == 'false'`。 | `tests/test_release_workflows.py`（已移除旧的定位步骤秘密豁免）、`tests/test_release_contract.py`。**未测（`NOT_RUN`）**：真实 Windows 签名证书材料与 runner 秘密隔离运行。 |
+| **M06c** | `0d6aac1`（`9fe1894`）+ 补修 `753cca1`（`88265fe`） | `desktop-release.yml` 与 `release.yml` 工作流级默认 `permissions: contents: read`，所有 `actions/checkout` 显式 `persist-credentials: false`，仅 `prepare` 与 `publish` job 声明 `contents: write`，第三方 Actions 全部 SHA 锁定。补修 `753cca1` 增加 `if: github.ref_type == 'tag'` 保护 `build` / `publish`。 | `tests/test_release_workflows.py`、`tests/test_ci_workflow.py`。**未测（`NOT_RUN`）**：真实 GitHub 仓库权限策略执行。 |
+
+#### 2. 低影响与维护项（全部 16 个 L）
+
+| 编号 | 提交（集成） | 实际处置与关键变更 | 回归测试与未测边界 |
+|---|---|---|---|
+| **L01a** | `0d6aac1`（`9fe1894`） | `release.yml` 移除 PowerShell `run:` 中对 `${{ inputs.version }}` 的直接插值，改为经 `env: RELEASE_VERSION` 传入并在 `prepare_desktop_release.py --phase validate` 严格校验 ASCII `X.Y.Z` / `vX.Y.Z` 并比对四处版本清单。 | `tests/test_release_workflows.py`。**未测（`NOT_RUN`）**：真实 Windows PowerShell runner 执行。 |
+| **L01b** | `3d680d9`（`8664577`）+ 隔离补修 `a1ce653`（`77eddbb`） | `multi_search_mcp/src/state/mark_exhausted.py` 移除位置参数明文 Key，改为手工参数解析：支持 `--stdin`/无参（TTY 用 `getpass` 无回显）、`--fingerprint sha256:<8hex>`（拒绝哈希碰撞歧义）与 `--key-id jina:<16hex>`；旧明文位置参数及非法参数退出 2 且不回显输入。保留 M12 `credential_lock` 与原子 0600 写盘。补修 `a1ce653`：在 `tests/test_l01b_mark_exhausted.py` 子进程内先恢复隔离夹具 `HOME`/`USERPROFILE` 再运行 `runpy.run_module`，修复 `scripts/test_isolation.py` 的 `GuardedPopen` 覆盖夹具目录导致读取空文件的问题。 | `tests/test_l01b_mark_exhausted.py`（见下文标准隔离说明）。**未测（`NOT_RUN`）**：Windows 终端无回显交互与真实进程列表工具差异。 |
+| **L02** | `88d642d`（`8432838`） | `desktop/ui/diagnostics.js` 卡片摘要优先读取 `content` 并回退旧 `snippet`（均缺失/空白/非文本时不渲染），不把 `scrapes` 正文混作摘要，保持 `textContent` 安全插入。同步更新 `desktop/tests/errors.test.js` 夹具。 | `desktop/tests/l02-summary.test.js`、`desktop/tests/errors.test.js` 等。**未测（`NOT_RUN`）**：真实 Tauri WebView 窗口渲染。 |
+| **L03a** | `d3c1a23` / `7166304`（`b293bc6`） | `CredentialOverview` 新增可选 `usable` 布尔字段，`effective_source` 仅表示来源；按 Python Key 池规则判定（跳过无效项，Jina `exhausted` 不计可用，有效环境变量覆盖损坏文件条目，无法判定时省略字段）。更新 `desktop/ui/scrape.js`、`sources.js`、`credentials.js`、`payloads.js`、`types.d.ts`。 | `desktop/src-tauri/tests/credential_usability.rs`、`desktop/tests/l03a-credential-usability.test.js`。**未测（`NOT_RUN`）**：真实窗口与 Windows/Linux；已知限制见原工单说明（环境生效且文件损坏时「N 个 Key」仍沿用 CLI 计数；有账号数据时账号统计会覆盖文案但状态仍显异常）。 |
+| **L03b** | `ec9d29c`（`b8e9706`） | `desktop/src-tauri/src/redaction.rs` 改为按凭据结构采集秘密，排除 `keys.json` 的 `accounts`、`oauth.json` 的 profile/`login_id`/`scope`/`token_type`、Jina 元数据及 Cookie 列表元数据，并豁免 `MULTI_SEARCH_*`，避免账号名等正常文本被误遮盖。 | `desktop/src-tauri/tests/redaction_v03_l03b.rs`（`l03b_structural_collection_*`，本工作树 `--lib` 96/96 含该用例）。**未测（`NOT_RUN`）**：Windows/Linux 与真实外部返回体。 |
+| **L04** | `51bbdf0`（`a3fa9d9`） | `multi_search_mcp/src/plugins/usage_store.py` 新增 `USAGE_SCHEMA_VERSION = 1`、`_check_version`（仅接受 `0..1`）与 `_initialize_database`：新建库先在同目录 0600 临时文件完成 WAL、建表、`PRAGMA user_version = 1` 并关闭，再以 `os.link` 原子发布（不覆盖既有文件）；写入前 `os.lstat` 区分新建与既有损坏/空文件/高版本库，在 `BEGIN IMMEDIATE` 内复查版本与表结构。 | `tests/test_l04_usage_store_init.py`。**未测（`NOT_RUN`）**：Windows NTFS 硬链接语义与高负载磁盘崩溃恢复。 |
+| **L05** | `0872b09`（`bb7b6b3`）+ `ec9d29c`（`b8e9706`） | 新增 `multi_search_mcp/src/support/home.py` 作为 Python 与 Rust（`desktop/src-tauri/src/config_db.rs::home_directory`）共享用户目录解析契约（非空 `USERPROFILE` > 非空 `HOME` > 非空 `HOMEDRIVE`+`HOMEPATH` > `Path.home()`），统一接入 `config.py`、`debug_log.py`、`keys.py`、`oauth_store.py`、`xkit.py`、`backoff.py`、`keys_file.rs` 及 `redaction.rs`（含前导 `~` 展开）。 | `tests/test_l05_home_resolution.py`、`desktop/src-tauri/src/keys_file.rs`（`l05_home_resolution`）及 `redaction.rs`（`l05_redaction_*`，本工作树 `--lib` 96/96 含这两项）。**未测（`NOT_RUN`）**：Windows 真实环境仅设 `HOME` / `HOMEDRIVE+HOMEPATH` 与跨用户 `~user`。 |
+| **L06a** | `6c52693`（`5146a6f`）+ 本 `docs` 提交 | `docs/route-capability-table.md` 路由组超时由 `1–60` 同步为 `1–90` 秒（并注明 `scrape_backend_timeout` 与 `rerank_timeout` 仍各自上限 `1–60` 秒）；`tests/test_settings_contract.py` 补齐 60/61/90/91 秒边界检查。 | `tests/test_settings_contract.py`、`tests/test_docs_sync.py`。 |
+| **L06b** | 本 `docs` 提交（含额外同步 `tests/test_skill_compat_check.py`） | `README.md` 与 `skills/multi-search/references/cli.md` 实际包版本同步为 `0.4.3`（与 `pyproject.toml`、`desktop/package.json`、`Cargo.toml`、`tauri.conf.json` 一致），**明确不推断线上已发布**；同步调整 `tests/test_skill_compat_check.py` 断言与仓库清单一致且不要求 `is released`。 | `tests/test_docs_sync.py`、`tests/test_skill_compat_check.py`。 |
+| **L06c** | 本 `docs` 提交 | 修正 `README.md` 全部 `05 搜索设置` 与 `“搜索源与凭据”` 及 `skills/multi-search/references/cli.md` 的 `desktop page 05` 为现行页名（`04 服务商` / `06 搜索设置` / `08 Cookie 导入`）。**范围外残余**：`desktop/ui/search-flow.js:498` 仍含 `「05 搜索设置」`，不在本工单声明范围内，未修改。 | `tests/test_docs_sync.py`。 |
+| **L06d** | 本 `docs` 提交 | `docs/glossary.md` System One 术语说明从 `~/.search-keys.json` 更新为 `~/.multi-search/keys.json`（注明旧文件仅在新文件缺失时原样复制一次、不覆盖已有文件）。 | `tests/test_docs_sync.py`、`scripts/check_glossary_paths.py`。 |
+| **L06e** | 本 `docs` 提交 | `CONTEXT.md` 明确更新时旧版本移入临时 `backup-*` 目录用于激活失败原子回滚，新 CLI 探测成功后即删除该备份目录（不长期保留）。 | `tests/test_docs_sync.py`。 |
+| **L06f** | 本 `docs` 提交 | 更新 `.github/workflows/test.yml` `desktop-rust` 注释说明桌面端已跨平台、旧 SQLite DPAPI 条目不再读取，`desktop-rust` 负责 Windows 专项检查；同步 `README.md` 补入 `desktop-linux` 与发布工作流说明。 | `tests/test_docs_sync.py`、`tests/test_ci_workflow.py`。 |
+| **L06g** | `6c52693`（`5146a6f`） | 删除 `multi_search_mcp/src/search/resolve.py` 中重复的 `scrape_timeout` 赋值。 | `tests/test_l06_cleanup.py`。 |
+| **L06h** | `6c52693`（`5146a6f`） | 在 `multi_search_mcp/src/search_web.py` 导入 `collections.abc.Callable`，补公开函数 `get_type_hints()` 解析回归。 | `tests/test_l06_cleanup.py`。 |
+| **L07** | `d3828e8`（`8d6b64d`） | Python `site_memory.py` 规范化小写 RFC 5952 裸 IPv6（使用 `removesuffix('.')`、拒绝 scope ID/括号/端口/GitHub 四类外任意路径/控制字符/非法标签），`operations.py` 在开库前校验站点键；Rust `scrape_memory.rs::validate_site` 同步允许小写裸 `Ipv6Addr` 与下划线标签并拒绝非法输入。 | `tests/test_l07_site_keys_and_migration.py`、`desktop/src-tauri/tests/scrape_memory.rs`。**未测（`NOT_RUN`）**：Windows/Linux 与下划线主机真实抓取可达性。 |
+
+#### 3. 待验证风险与加固结果（全部 9 个 V）
+
+| 编号 | 提交（集成） | 验证结论与加固措施 | 实测证据与未测边界 |
+|---|---|---|---|
+| **V01a** | `0d6aac1`（`9fe1894`）+ `753cca1`（`88265fe`） | 确认风险并修复：`release.yml` 补齐 Node 24、`setup-uv`、Python 3.12、`rust-toolchain.toml`、`python -m pip install build` 与 `prepare_desktop_release.py --phase inputs` 离线缓存预热；非签名子进程通过 `strip_signing_env()` 隔离签名秘密。 | `tests/test_release_workflows.py`、`tests/test_release_contract.py`。**未测（`NOT_RUN`）**：干净 Windows runner 完整联网/离线构建。 |
+| **V01b** | `0d6aac1`（`9fe1894`）+ `753cca1`（`88265fe`） | 确认风险并统一路径：`release.yml` 与 `desktop-release.yml` 共用 `dist/windows-bundle.conf.json`，拆分 `tauri build --no-bundle --no-sign` 与 `tauri bundle --bundles nsis`，规避内联引号破环 NSIS `!uninstfinalize` 并防止 Cargo 编译继承签名秘密。 | `tests/test_release_workflows.py`、`tests/test_release_contract.py`。**未测（`NOT_RUN`）**：真实 Windows NSIS 工具链编译与签名打包。 |
+| **V02** | `0f314e7`（`62c9f63`） | 确认时序窗口并修复：`oauth_login::monitor` 在收到 `complete` 后给予 `COMPLETE_EXIT_GRACE = 20s`（覆盖 `BALANCE_TOTAL_TIMEOUT_SECONDS = 15s` + 写盘余量），避免中断 Firecrawl 登录后余额探测；杂散 stdout/超时/退出均不覆盖完成态与 M07 字段；`error` 事件立即终止；`cancel` / `shutdown` / 新登录启动均回收残留探测进程。 | **说明**：原 `0f314e7` 在系统 Python 3.9 下有两项 Rust 跨语言测试失败；**本工作树**前置内置 Python 3.12.14 与 `~/.cargo/bin` 复跑 `cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features test-fixtures,ts --lib`：**96 passed; 0 failed; 0 ignored**（含 `process::process_v02_v07::v02_*` 全部 7 项）。**未测（`NOT_RUN`）**：Windows Job Object 与真实 Firecrawl/Parallel OAuth 服务。 |
+| **V03a** | `ec9d29c`（`b8e9706`） | 确认缺口并修复：`process::ENV_SECRET_MARKERS` 补入 `EXA_SERVICE_KEY` 与 `STACKEXCHANGE_KEY`；`redaction.rs` 对环境变量/OAuth Cookie 头拆分为整串 + 单值采集脱敏。 | `desktop/src-tauri/tests/redaction_v03_l03b.rs`（`v03a_*`，本工作树 `--lib` 96/96 含该用例）。**未测（`NOT_RUN`）**：真实第三方响应体与 Windows/Linux。 |
+| **V03b** | `3ec21b5`（`09eaf43`） | 确认缺口并修复：`http_errors.http_error_row` 改为先脱敏再截断且不再在 `secret` 为空时跳过；`support.secrets.scrub_secrets` 补充 `Authorization` Basic/Token、JSON 引号头值、`Cookie`/`Set-Cookie` 并排除嵌套布尔值；`cli.main` 未捕获异常与 `search_web.run_search_web` 均对运行态只读采集秘密脱敏（不触发旧文件复制）。 | `tests/test_v03b_cli_error_redaction.py`。**未测（`NOT_RUN`）**：真实服务商异常响应与 Windows/Linux。 |
+| **V04** | `d3828e8`（`8d6b64d`） | 复现写锁争用并修复：`SiteScraperMemory._sanitize_history` 原先每次打开都进入 `BEGIN IMMEDIATE`（持锁 0.5s 下 8/8 busy-timeout）；现增加 `sqlite_master` + `privacy_migrations` 只读快速路径，未迁移时仍在 `BEGIN IMMEDIATE` 内复查确保仅迁移一次。 | `tests/test_l07_site_keys_and_migration.py`。**未测（`NOT_RUN`）**：大规模真实高并发抓取与 Windows SQLite 锁行为。 |
+| **V05** | `063a1ee`（`f189c73`） | 复现退出阻塞并修复：`serpapi._resolve_links` 原 `ThreadPoolExecutor` 在阻塞于 socket 超时之外时使搜索与退出超预算；改为模块级 `BoundedDaemonExecutor`（`_REDIRECT_POOL`），纯 `q=`/`url=` 直解不占槽，按 deadline `FIRST_COMPLETED` 等待并放弃超时 future。 | `tests/test_v05_serpapi_redirect_deadline.py`。**未测（`NOT_RUN`）**：真实网络 DNS 阻塞与 Windows/Linux。 |
+| **V06** | `ec9d29c`（`b8e9706`） | 确认读取上限差异并修复：Rust `cookie.rs` 与 `redaction.rs`（复用前者）及 Python `xkit.load_twitter_cookies` 统一实施 64 KiB 上限 + 普通文件、`O_NONBLOCK|O_NOFOLLOW` + 打开后 `fstat` 校验（受管副本 pretty JSON 超限时回退紧凑 JSON）；`keys.json`/`oauth.json` 读取限定 1 MiB 非阻塞。 | `tests/test_v06_cookie_file_reads.py`、`redaction_v03_l03b.rs`（`v06_*`，本工作树 `--lib` 96/96 含该用例）。**未测（`NOT_RUN`）**：Windows 命名管道/重解析点专项。 |
+| **V07** | `0f314e7`（`62c9f63`） | 确认依赖外部 `kill` 风险并修复：`process.rs` 改为直接调用 POSIX `kill(-pgid, SIGKILL)`（防护非正数与越界 PID，保留 `child.kill()` 兜底），新增 `finished: bool` 避免 `Drop` 在 `finish()` 后重复 `terminate()`/`wait()`。 | **本工作树**前置内置 Python 3.12.14 与 `~/.cargo/bin` 复跑 `--lib`：**96 passed; 0 failed; 0 ignored**（含 `v07_*` 全部 4 项，覆盖 `kill` 工具缺失与失败时的 Unix 进程组回收）。**未测（`NOT_RUN`）**：Linux runner 与 Windows Job Object（`#[cfg(windows)]`）实测。 |
+
+#### 4. 排除项与分歧裁决复核（全部 8 个 E）
+
+对照本工作树当前源码逐项复核，原裁决全部维持不变（无新证据要求转为缺陷）：
+
+| 编号 | 当前核验结论 | 依据（本工作树实核） |
+|---|---|---|
+| **E01** | 维持排除 | `multi_search_mcp/src/support/config.py:242` 仍有 `config_bool`，`multi_search_mcp` 内检索无 `routes` 业务调用；可达的 `disabled_sources` 列表错误仍归 `M11c`。 |
+| **E02** | 维持排除 | `multi_search_mcp/src/diagnostics.py:84` 的 `doctor_data(include_keys=False)` 仍构造 `StateStore()`，契约未承诺 `--no-keys` 零文件写入。 |
+| **E03** | 维持排除 | `multi_search_mcp/src/support/http_errors.py:53` 的 `reset_epoch_wait` 在 `multi_search_mcp` 内检索无业务调用点。 |
+| **E04** | 维持排除 | `desktop/src-tauri/src/settings.rs:338` 仍为 `pub type RouteMap = BTreeMap<String, RouteConfig>`，无新增契约要求桌面端保留原始 JSON 插入顺序。 |
+| **E05** | 维持排除 | `docs/README.md` 继续区分「现行文档」与「历史记录 / 历史架构」，已迁移删除的 MCP 入口不计当前缺陷。 |
+| **E06** | 维持澄清 | H01 已区分卸载保留预览漏报与更新删除风险，不再扩写原报告归因。 |
+| **E07** | 维持澄清 | M05 范围仍限定 Linux 仅有受管 CLI 且无可读用户 PATH 存储的情形。 |
+| **E08** | 维持原则 | 局部正面观察不外推至未覆盖模块；原子替换、并发串行化与首次配置迁移继续分项举证。 |
+
+#### 5. 本工单（`docs`）复测记录与无秘密复测命令
+
+- **已实测（macOS arm64，临时/合成数据，无真实秘密）：**
+  - Rust lib（前置 `/Users/inorilzy/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/bin` Python 3.12.14 与 `~/.cargo/bin`）：
+    `cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features test-fixtures,ts --lib`
+    → **`exit 0`，`96 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`（1.50s）**。
+  - 文档同步、Skill 兼容性、CI 与发布契约离线检查：`tests.test_docs_sync`、`tests.test_skill_compat_check`、`tests.test_ci_workflow`、`tests.test_skill_route_discovery`、`tests.test_skill_shell_safety`、`tests.test_skill_single_source`、`tests.test_skill_package`、`tests.test_release_workflows`、`tests.test_release_contract` → **`Ran 70 tests in 1.370s`，`OK`**；`scripts/check_glossary_paths.py` → **`Glossary source paths and local documentation links OK`**。
+- **可复用无秘密离线复测命令（仓库根目录）：**
+
+```sh
+# Rust lib（确保 ~/.cargo/bin 与提供 Python 3.12 `python` 的目录前置 PATH）
+export PATH="<python-3.12-bin-dir>:$HOME/.cargo/bin:$PATH"
+cargo test --offline --locked --manifest-path desktop/src-tauri/Cargo.toml \
+  --no-default-features --features test-fixtures,ts --lib
+
+# 文档同步、Skill 兼容性与术语路径检查
+python3 -B -m unittest tests.test_docs_sync tests.test_skill_compat_check tests.test_ci_workflow -v
+python3 -B scripts/check_glossary_paths.py
+
+# 发布与工作流离线契约（无秘密）
+python3 -B -m unittest tests.test_release_workflows tests.test_release_contract -v
+
+# 其余第四、五批 Python 回归（经隔离入口执行，不含任何真实 Key）
+python3 -B -m unittest tests.test_l01b_mark_exhausted tests.test_l04_usage_store_init \
+  tests.test_l05_home_resolution tests.test_l06_cleanup tests.test_l07_site_keys_and_migration \
+  tests.test_v03b_cli_error_redaction tests.test_v05_serpapi_redirect_deadline \
+  tests.test_v06_cookie_file_reads tests.test_settings_contract -v
+```
+
+#### 6. 仍未验证平台与边界（`NOT_RUN`，均不计通过）
+
+- **Windows 平台**：`#[cfg(windows)]` junction 与 Job Object 用例、NTFS 硬链接与命名管道/重解析点、真实 PowerShell/MSVC 构建、`signtool verify /pa` 真实签名与 NSIS 打包、`scripts/rust_ci_matrix.py`。
+- **Linux 平台**：真实 `ubuntu-latest` / `ubuntu-22.04` 桌面 Rust 测试、`libwebkit2gtk` 桌面构建、`.deb`/`.AppImage` 打包与安装。
+- **真实外部环境与宿主**：GitHub Actions 远端工作流触发与仓库权限执行、真实 Tauri WebView 窗口端到端、真实 Chrome/OAuth/X/付费搜索提供方网络与计费、真实签名证书与公证发布、Unix 特权绕过分支（`root` / `CAP_DAC_READ_SEARCH`）。
+- **线上版本状态**：本文档仅同步仓库实际包版本 `0.4.3`，**未核验亦不推断线上已发布状态**。
 
 ## 一、结论与修复优先级
 

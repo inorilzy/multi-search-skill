@@ -167,6 +167,89 @@ class ContextTests(unittest.TestCase):
                 self.assertIn(term, text)
         self.assertIn("docs/README.md", text)
 
+    def test_backup_retention_matches_install_behavior(self):
+        text = CONTEXT.read_text(encoding="utf-8")
+        self.assertNotIn("旧版本保留为可回滚的引用", text)
+        self.assertIn("backup-*", text)
+        self.assertIn("删除", text)
+
+    def test_home_resolution_contract_is_documented(self):
+        for path in (README, CONTEXT, ROOT / "docs" / "glossary.md"):
+            with self.subTest(doc=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("USERPROFILE", text)
+                self.assertIn("HOMEDRIVE", text)
+                self.assertIn("HOMEPATH", text)
+        cli_ref = (ROOT / "skills" / "multi-search" / "references" / "cli.md").read_text(encoding="utf-8")
+        self.assertNotIn("`USERPROFILE` on Windows and `HOME` elsewhere", cli_ref)
+        self.assertIn("HOMEDRIVE", cli_ref)
+
+
+class DocContractSyncTests(unittest.TestCase):
+    def test_route_timeout_doc_matches_code_bounds(self):
+        from multi_search_mcp.src.search import resolve
+
+        table = (DOCS / "route-capability-table.md").read_text(encoding="utf-8")
+        expected = f"{resolve.TIMEOUT_MIN}–{resolve.TIMEOUT_MAX}"
+        self.assertIn(f"否则须为 {expected} 的整数", table)
+        self.assertNotIn("否则须为 1–60 的整数", table)
+        self.assertIn("1–60 秒", table)
+
+    def test_docs_match_package_version_without_claiming_online_release(self):
+        import json
+
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        pkg_version = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject).group(1)
+        desktop_pkg = json.loads((ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))["version"]
+        tauri_conf = json.loads(
+            (ROOT / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
+        )["version"]
+        cargo = (ROOT / "desktop" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
+        cargo_version = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo).group(1)
+        self.assertEqual({pkg_version, desktop_pkg, tauri_conf, cargo_version}, {pkg_version})
+
+        readme = README.read_text(encoding="utf-8")
+        self.assertIn(f"**{pkg_version}**", readme)
+        self.assertNotIn(f"**{pkg_version}**（已发布）", readme)
+        self.assertNotIn("当前版本为 **0.4.1**", readme)
+
+        cli_ref = (ROOT / "skills" / "multi-search" / "references" / "cli.md").read_text(encoding="utf-8")
+        install = cli_ref.split("## Install", 1)[1].split("\n## ", 1)[0]
+        self.assertIn(pkg_version, install)
+        self.assertNotIn("is released", install.lower())
+
+    def test_search_settings_page_number_is_06_not_05(self):
+        readme = README.read_text(encoding="utf-8")
+        cli_ref = (ROOT / "skills" / "multi-search" / "references" / "cli.md").read_text(encoding="utf-8")
+        self.assertNotIn("05 搜索设置", readme)
+        self.assertIn("06 搜索设置", readme)
+        self.assertNotIn("搜索源与凭据", readme)
+        self.assertNotIn("desktop page 05", cli_ref)
+        self.assertIn("desktop page 06", cli_ref)
+
+    def test_glossary_systemone_points_to_current_keys_file(self):
+        glossary = (DOCS / "glossary.md").read_text(encoding="utf-8")
+        line = next(row for row in glossary.splitlines() if "**reranker / 重排器**" in row)
+        self.assertIn("`SYSTEMONE_API_KEY` → `~/.multi-search/keys.json`", line)
+        self.assertNotIn("`SYSTEMONE_API_KEY` → `~/.search-keys.json`", line)
+        self.assertIn("原样复制一次", line)
+
+    def test_mark_exhausted_doc_avoids_plaintext_argv(self):
+        readme = README.read_text(encoding="utf-8")
+        self.assertNotIn("mark_exhausted <jina-key>", readme)
+        self.assertIn("mark_exhausted --stdin", readme)
+        self.assertIn("mark_exhausted --fingerprint", readme)
+        self.assertIn("mark_exhausted --key-id", readme)
+
+    def test_ci_workflow_comment_reflects_cross_platform_and_retired_dpapi(self):
+        workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
+        self.assertNotIn("The desktop app targets Windows: credential store, DPAPI", workflow)
+        self.assertIn("legacy SQLite DPAPI entries are no longer read", workflow)
+        readme = README.read_text(encoding="utf-8")
+        self.assertIn("desktop-linux", readme)
+        self.assertIn("desktop-release.yml", readme)
+        self.assertIn("prepare_desktop_release.py", readme)
+
 
 class LocalLinkTests(unittest.TestCase):
     def test_readme_local_links_resolve(self):
