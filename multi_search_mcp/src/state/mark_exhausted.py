@@ -8,12 +8,19 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
+from .credential_lock import credential_lock
 from .keys import KeysError, default_keys_file, write_keys_file_atomic
 
 
 def _mark_config_exhausted(key_to_mark: str) -> bool:
     keys_file = default_keys_file()
+    with credential_lock(keys_file, KeysError):
+        return _mark_locked(keys_file, key_to_mark)
+
+
+def _mark_locked(keys_file: Path, key_to_mark: str) -> bool:
     if not keys_file.exists():
         return False
     try:

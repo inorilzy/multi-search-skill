@@ -56,16 +56,17 @@ Design note for downstream callers (T01):
   Token refresh/login callers must update references after rotating a token.
   Account deletion does not perform logout or edit oauth.json: revocation is a
   separate operation and balance credentials may be shared outside this view.
-- Writes use the existing 0600 atomic replace; like existing key writers they
-  are read/modify/write operations, not cross-process serialized transactions.
+- Writers hold the shared credential lock from load through 0600 atomic replace.
 """
 from __future__ import annotations
 
 import re
 import uuid
 from collections.abc import Mapping, Sequence
+from functools import wraps
 from pathlib import Path
 
+from ..state.credential_lock import credential_lock
 from ..state.key_state import key_fingerprint
 from ..state.keys import KeysError, _read_keys_file, default_keys_file, write_keys_file_atomic
 from . import oauth_store, registry
@@ -254,6 +255,17 @@ def list_accounts(
             for plugin in plugins}
 
 
+def _locked_write(operation):
+    @wraps(operation)
+    def write(*args, keys_file=None, **kwargs):
+        path = Path(keys_file).expanduser() if keys_file is not None else default_keys_file()
+        with credential_lock(path, KeysError):
+            return operation(*args, keys_file=path, **kwargs)
+
+    return write
+
+
+@_locked_write
 def create_account(
     provider_id: str, name: str, *, keys: Sequence[str] = (),
     balance_credentials: Mapping[str, str] | None = None,
@@ -269,6 +281,7 @@ def create_account(
     return _public(row)
 
 
+@_locked_write
 def rename_account(
     provider_id: str, account_id: str, name: str, *, keys_file: str | Path | None = None,
     oauth_file: str | Path | None = None,
@@ -281,6 +294,7 @@ def rename_account(
     return _public(row)
 
 
+@_locked_write
 def delete_account(
     provider_id: str, account_id: str, *, keep_keys: bool = True,
     keys_file: str | Path | None = None, oauth_file: str | Path | None = None,
@@ -304,6 +318,7 @@ def delete_account(
     return _public(row)
 
 
+@_locked_write
 def move_key(
     provider_id: str, fingerprint: str, to_account_id: str, *, credential: str | None = None,
     keys_file: str | Path | None = None, oauth_file: str | Path | None = None,
@@ -321,6 +336,7 @@ def move_key(
     return _public(_account(_view(data, plugin, credentials), to_account_id, allow_default=True))
 
 
+@_locked_write
 def upsert_oauth_account(
     provider_id: str, login_identity: str | None = None, *, name: str | None = None,
     keys: Sequence[str] = (), balance_credentials: Mapping[str, str] | None = None,

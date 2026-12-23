@@ -14,6 +14,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from ..state.credential_lock import credential_lock
+
 OAUTH_DIR_NAME = ".multi-search"
 OAUTH_FILE_NAME = "oauth.json"
 OAUTH_FILE_MODE = 0o600
@@ -47,7 +49,7 @@ def read_oauth_file(path: str | Path | None = None) -> dict[str, Any]:
         return {}
     try:
         text = target.read_text(encoding="utf-8-sig")
-    except OSError:
+    except (OSError, UnicodeError):
         raise OAuthStoreError(f"oauth file cannot be read: {target}") from None
     try:
         data = json.loads(text)
@@ -94,21 +96,32 @@ def get_entry(entry: str, path: str | Path | None = None) -> dict[str, Any] | No
     return value if isinstance(value, dict) else None
 
 
-def set_entry(entry: str, value: dict[str, Any], path: str | Path | None = None) -> None:
+def set_entry(entry: str, value: dict[str, Any], path: str | Path | None = None,
+              *, expected: dict[str, Any] | None = None) -> None:
     """Replace one entry while leaving every other top-level entry untouched."""
-    data = read_oauth_file(path)
-    data[entry] = value
-    write_oauth_file_atomic(path, data)
+    target = _resolve(path)
+    with credential_lock(target, OAuthStoreError):
+        data = read_oauth_file(target)
+        # A refresh that raced logout or a new login must not restore old tokens.
+        if expected is not None and data.get(entry) != expected:
+            raise OAuthStoreError("OAuth session changed during refresh")
+        data[entry] = value
+        write_oauth_file_atomic(target, data)
 
 
-def delete_entry(entry: str, path: str | Path | None = None) -> bool:
+def delete_entry(entry: str, path: str | Path | None = None,
+                 *, expected: dict[str, Any] | None = None) -> bool:
     """Delete one entry; missing files or entries are not an error."""
-    data = read_oauth_file(path)
-    if entry not in data:
-        return False
-    del data[entry]
-    write_oauth_file_atomic(path, data)
-    return True
+    target = _resolve(path)
+    with credential_lock(target, OAuthStoreError):
+        data = read_oauth_file(target)
+        if entry not in data:
+            return False
+        if expected is not None and data[entry] != expected:
+            raise OAuthStoreError("OAuth session changed during logout; retry logout")
+        del data[entry]
+        write_oauth_file_atomic(target, data)
+        return True
 
 
 def get_client_id(provider: str, path: str | Path | None = None) -> str:

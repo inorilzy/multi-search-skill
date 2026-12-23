@@ -6,6 +6,7 @@
 //! owner-only permissions (0600 on Unix).
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
+use std::time::{Duration, Instant};
 
 pub(crate) const DIR_NAME: &str = ".multi-search";
 pub(crate) const FILE_NAME: &str = "keys.json";
@@ -67,6 +68,43 @@ pub(crate) fn write(path: &Path, map: &Map<String, Value>) -> Result<(), String>
     crate::secure_temp::replace_private_file(path, &body).map_err(|_| "无法写入密钥文件".to_string())
 }
 
+// Match state/credential_lock.py. Keep the handle alive across rename, including
+// on the first write. Dropping it also releases the lock on every error path.
+fn writer_lock(parent: &Path) -> Result<std::fs::File, String> {
+    const ERROR: &str = "无法锁定密钥文件";
+    std::fs::create_dir_all(parent).map_err(|_| "无法创建 ~/.multi-search 目录")?;
+    let start = Instant::now();
+    #[cfg(unix)]
+    let directory = std::fs::File::open(parent).map_err(|_| ERROR)?;
+    loop {
+        #[cfg(unix)]
+        match directory.try_lock() {
+            Ok(()) => return Ok(directory),
+            Err(std::fs::TryLockError::WouldBlock) => (),
+            Err(_) => return Err(ERROR.into()),
+        }
+        #[cfg(windows)]
+        {
+            use std::io::ErrorKind;
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x04000000;
+            match std::fs::OpenOptions::new()
+                .write(true).create_new(true).share_mode(0)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(parent.join(".credentials.lock"))
+            {
+                Ok(file) => return Ok(file),
+                Err(e) if matches!(e.kind(), ErrorKind::AlreadyExists | ErrorKind::PermissionDenied) => (),
+                Err(_) => return Err(ERROR.into()),
+            }
+        }
+        if start.elapsed() >= Duration::from_secs(5) {
+            return Err("密钥文件正在使用，请稍后重试".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Read-modify-write of one entry. `change` gets the current value of `name` and returns the new
 /// one (`None` removes it). Every other entry, known or not, is written back unchanged. Nothing is
 /// written when `change` fails or leaves the entry as it was.
@@ -76,6 +114,7 @@ pub(crate) fn update<T>(
     change: impl FnOnce(Option<&Value>) -> Result<(Option<Value>, T), String>,
 ) -> Result<T, String> {
     let path = prepare(variables)?;
+    let _lock = writer_lock(path.parent().expect("keys file has a parent"))?;
     let mut map = read(&path)?;
     let before = map.get(name).cloned();
     let (after, result) = change(before.as_ref())?;
@@ -93,3 +132,7 @@ pub(crate) fn update<T>(
     write(&path, &map)?;
     Ok(result)
 }
+
+#[cfg(test)]
+#[path = "../tests/m12_credential_lock.rs"]
+mod m12_credential_lock;
