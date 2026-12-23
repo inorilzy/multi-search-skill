@@ -41,8 +41,19 @@ class MarkExhaustedCLITests(unittest.TestCase):
         self.keys_file.write_text(text, encoding="utf-8")
         return text
 
+    def _module_cmd(self, args: list[str]) -> list[str]:
+        # The suite resets child HOME/USERPROFILE before spawn, so restore this
+        # fixture's isolated directory before loading the real module entrypoint.
+        runner = (
+            "import os, runpy, sys; "
+            "os.environ['HOME'] = os.environ['USERPROFILE'] = sys.argv.pop(1); "
+            "runpy.run_module('multi_search_mcp.src.state.mark_exhausted', "
+            "run_name='__main__', alter_sys=True)"
+        )
+        return [sys.executable, "-c", runner, str(self.home), *args]
+
     def run_cli_subprocess(self, args: list[str], *, stdin_text: str | None = None) -> subprocess.CompletedProcess:
-        cmd = [sys.executable, "-m", "multi_search_mcp.src.state.mark_exhausted", *args]
+        cmd = self._module_cmd(args)
         for secret in (SECRET_A, SECRET_B, SECRET_UNKNOWN):
             self.assertNotIn(secret, cmd, "synthetic secret must never be passed in subprocess argv")
         return subprocess.run(
@@ -106,7 +117,7 @@ class MarkExhaustedCLITests(unittest.TestCase):
         original = self.write_keys({"jina": [SECRET_A]})
         # Deliberately pass a synthetic secret to verify the CLI rejects the old form without echoing.
         proc = subprocess.run(
-            [sys.executable, "-m", "multi_search_mcp.src.state.mark_exhausted", SECRET_A],
+            self._module_cmd([SECRET_A]),
             env=self.env,
             capture_output=True,
             text=True,
@@ -185,8 +196,11 @@ class MarkExhaustedCLITests(unittest.TestCase):
 
     def test_bare_invocation_reads_stdin_and_process_list_has_no_secret(self):
         self.write_keys({"jina": SECRET_A, "other": "preserved"})
+        # The suite resets child HOME/USERPROFILE before spawn, so restore this
+        # fixture's isolated directory before importing mark_exhausted.
         probe_code = (
             "import os, subprocess, sys; "
+            "os.environ['HOME'] = os.environ['USERPROFILE'] = sys.argv.pop(1); "
             "from multi_search_mcp.src.state import mark_exhausted; "
             "rc = mark_exhausted.main([]); "
             "ps = subprocess.run(['ps', '-o', 'args=', '-p', str(os.getpid())], "
@@ -195,7 +209,7 @@ class MarkExhaustedCLITests(unittest.TestCase):
             "raise SystemExit(rc)"
         )
         proc = subprocess.run(
-            [sys.executable, "-c", probe_code],
+            [sys.executable, "-c", probe_code, str(self.home)],
             input=f"{SECRET_A}\n",
             env=self.env,
             capture_output=True,
