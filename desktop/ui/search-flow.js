@@ -495,7 +495,7 @@ export function mountSearchFlow(container, deps = {}) {
       if (limit !== null) parts.push(limit >= 15 ? '本次没有限制同一网站的条数。' : `同一网站最多保留 ${limit} 条，超出的页面排到其他网站之后，其他网站候选不够时才补回。`);
       if (capped.length) parts.push(`本次有 ${capped.length} 条因为所在网站已满被挤出前 ${finalRank.size}。`);
       if (dropped.length > capped.length) parts.push(`另有 ${dropped.length - capped.length} 条综合排名在前 ${finalRank.size} 之外。`);
-      parts.push('上限可在「05 搜索设置」里调整。');
+      parts.push('上限可在「搜索设置」里调整。');
       children.push(el('p', 'flow-rerank-note flow-rerank-cap', parts.join('')));
     }
     rerankBlock.replaceChildren(...children, table);
