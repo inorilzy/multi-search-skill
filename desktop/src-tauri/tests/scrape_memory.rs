@@ -358,3 +358,139 @@ print(json.dumps(keys))
         }
     }
 }
+
+#[test]
+fn bare_ipv6_underscore_and_legacy_keys_roundtrip_with_python_and_reject_invalid_inputs() {
+    let s = Sandbox::new("l07-ipv6-underscore");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let seed = r#"
+import sys, json, sqlite3
+from multi_search_mcp.src.state.state_store import StateStore
+from multi_search_mcp.src.state.site_memory import ScrapeAttempt, SiteScraperMemory, site_key
+path = sys.argv[1]
+mem = SiteScraperMemory(StateStore(path))
+urls = [
+    "HTTPS://User:Pass@[2001:DB8::1]:8443/article",
+    "https://[2001:0db8:0000:0000:0000:0000:0000:0002]/article",
+    "https://[::1]/article",
+    "https://[::ffff:192.0.2.1]/article",
+    "https://sub_domain.example.com/article",
+    "https://_dmarc.example.com/article",
+    "https://github.com/owner/repo/issues/1",
+]
+keys = [site_key(u) for u in urls]
+for u in urls:
+    mem.record_attempt(ScrapeAttempt(u, "jina", True, content_length=500))
+# Simulate a legacy non-compressed lowercase IPv6 key already stored before canonical compression.
+legacy_ipv6 = "2001:0db8:0000::9"
+with sqlite3.connect(path) as conn:
+    conn.execute(
+        "INSERT INTO site_scraper_stats(site, scraper, created_at, updated_at) VALUES(?, 'jina', '2026-01-01', '2026-01-01')",
+        (legacy_ipv6,),
+    )
+print(json.dumps({"keys": keys, "legacy": legacy_ipv6}))
+"#;
+    let out = std::process::Command::new("python")
+        .args(["-B", "-c", seed])
+        .arg(s.db())
+        .env("PYTHONPATH", &root)
+        .env("HOME", &s.0)
+        .env("USERPROFILE", &s.0)
+        .current_dir(&s.0)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let payload: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let keys: Vec<String> = serde_json::from_value(payload["keys"].clone()).unwrap();
+    let legacy = payload["legacy"].as_str().unwrap().to_string();
+    assert_eq!(
+        keys,
+        [
+            "2001:db8::1",
+            "2001:db8::2",
+            "::1",
+            "::ffff:192.0.2.1",
+            "sub_domain.example.com",
+            "_dmarc.example.com",
+            "github.com/issues",
+        ]
+    );
+    let mut all_keys = keys.clone();
+    all_keys.push(legacy.clone());
+
+    // Desktop reads and pins every key written by Python (plus legacy uncompressed IPv6).
+    for key in &all_keys {
+        let view = scrape_memory::view(&s.env(), Some(key));
+        assert!(view.available, "key={key}: {}", view.reason);
+        assert_eq!(view.rows.len(), 1, "key={key}");
+        assert_eq!(view.rows[0].site, *key);
+        assert!(scrape_memory::pin(&s.env(), key, "exa").unwrap().available);
+        let pinned = scrape_memory::view(&s.env(), Some(key));
+        assert_eq!(pinned.rows.len(), 2, "key={key}");
+        assert!(pinned.rows.iter().any(|r| r.scraper == "exa" && r.manually_pinned));
+    }
+
+    // Python observes every pin written by Desktop on canonical keys.
+    let verify = r#"
+import sys, json
+from multi_search_mcp.src.state.state_store import StateStore
+from multi_search_mcp.src.state.site_memory import SiteScraperMemory
+mem = SiteScraperMemory(StateStore(sys.argv[1]))
+keys = json.loads(sys.argv[2])
+for k in keys:
+    rows = mem.stats(k)
+    assert any(r["scraper"] == "exa" and r["manually_pinned"] == 1 for r in rows), (k, rows)
+all_rows = mem.stats(None)
+assert any(r["site"] == sys.argv[3] and r["scraper"] == "exa" and r["manually_pinned"] == 1 for r in all_rows)
+"#;
+    let vout = std::process::Command::new("python")
+        .args(["-B", "-c", verify])
+        .arg(s.db())
+        .arg(serde_json::to_string(&keys).unwrap())
+        .arg(&legacy)
+        .env("PYTHONPATH", &root)
+        .env("HOME", &s.0)
+        .env("USERPROFILE", &s.0)
+        .current_dir(&s.0)
+        .output()
+        .unwrap();
+    assert!(vout.status.success(), "{}", String::from_utf8_lossy(&vout.stderr));
+
+    // Desktop resets every key cleanly without affecting remaining keys.
+    for key in &all_keys {
+        scrape_memory::reset(&s.env(), Some(key)).unwrap();
+        assert!(scrape_memory::view(&s.env(), Some(key)).rows.is_empty(), "key={key}");
+    }
+    assert!(scrape_memory::view(&s.env(), None).rows.is_empty());
+
+    // Reject uppercase IPv6, brackets, ports, paths, scope IDs, invalid labels and bad categories.
+    let before = s.count("SELECT count(*) FROM site_scraper_stats");
+    for invalid in [
+        "2001:DB8::1",
+        "[2001:db8::1]",
+        "[2001:db8::1]:8443",
+        "fe80::1%eth0",
+        "fe80::1%25eth0",
+        "2001:db8::1/article",
+        "example.com:443",
+        "example.com/path",
+        "example.com.",
+        "-bad_host.example",
+        "bad_host-.example",
+        "a..b",
+        "bad\n.example",
+        "github.com/repo/",
+        "github.com/repo/extra",
+        "github.com/../repo",
+        "github.com/%2frepo",
+        "github.com/arbitrary",
+    ] {
+        assert!(scrape_memory::pin(&s.env(), invalid, "jina").is_err(), "pin accepted {invalid:?}");
+        assert!(scrape_memory::reset(&s.env(), Some(invalid)).is_err(), "reset accepted {invalid:?}");
+        assert!(!scrape_memory::view(&s.env(), Some(invalid)).available, "view accepted {invalid:?}");
+    }
+    assert_eq!(s.count("SELECT count(*) FROM site_scraper_stats"), before);
+}

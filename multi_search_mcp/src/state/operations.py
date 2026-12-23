@@ -29,6 +29,8 @@ def reset_key_state(
 
 def site_scraper_stats(site: str | None = None, store: StateStore | None = None) -> list[dict[str, Any]]:
     """Return per-site scraper statistics, optionally scoped to one site key."""
+    if site:
+        site = normalize_site_key(site)
     return SiteScraperMemory(store or StateStore()).stats(site)
 
 
@@ -51,4 +53,6 @@ def set_site_scraper_preference(
 
 def reset_site_scraper_stats(site: str | None = None, store: StateStore | None = None) -> int:
     """Reset one site's stats/attempts, or every site when ``site`` is omitted."""
+    if site:
+        site = normalize_site_key(site)
     return SiteScraperMemory(store or StateStore()).reset(site)

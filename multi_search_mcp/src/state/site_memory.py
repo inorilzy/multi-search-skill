@@ -1,6 +1,7 @@
 """Site-to-scraper preference memory for scrape backend ordering."""
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -16,6 +17,54 @@ from .state_store import StateStore
 ATTEMPT_TTL = timedelta(days=30)
 MAX_ATTEMPTS_PER_SITE = 200
 MAX_ATTEMPTS_TOTAL = 5000
+
+_GITHUB_CATEGORY_KEYS = frozenset({
+    "github.com/repo",
+    "github.com/issues",
+    "github.com/pull",
+    "github.com/discussions",
+})
+# Match url_security.normalize_http_host label contract (ASCII lowercase,
+# alphanumeric, underscore or hyphen, never leading/trailing hyphen).
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?$")
+
+
+def _canonical_ipv6(value: str) -> str | None:
+    """Return lowercase RFC 5952 bare IPv6 text, rejecting brackets and scope IDs."""
+    if not value or "[" in value or "]" in value or "%" in value:
+        return None
+    try:
+        address = ipaddress.IPv6Address(value)
+    except ValueError:
+        return None
+    if address.scope_id is not None:
+        return None
+    return address.compressed
+
+
+def _is_valid_hostname(host: str) -> bool:
+    if not host or len(host) > 253:
+        return False
+    return all(
+        1 <= len(label) <= 63 and _HOST_LABEL_RE.match(label)
+        for label in host.split(".")
+    )
+
+
+def _canonical_host(host: str) -> str:
+    cleaned = host.lower().removesuffix(".")
+    if not cleaned:
+        raise ValueError(f"invalid site key: {host!r}")
+    if ":" in cleaned:
+        ipv6 = _canonical_ipv6(cleaned)
+        if ipv6 is None:
+            raise ValueError(f"invalid IPv6 site key: {host!r}")
+        return ipv6
+    if cleaned.startswith("www."):
+        cleaned = cleaned[4:]
+    if not _is_valid_hostname(cleaned):
+        raise ValueError(f"invalid site key: {host!r}")
+    return cleaned
 
 
 def _stored_url(url: str) -> str:
@@ -52,7 +101,15 @@ def _parse_iso(value: str | None) -> datetime | None:
 
 def site_key(url: str) -> str:
     parsed = urlparse(str(url))
-    host = (parsed.hostname or "").lower()
+    raw_host = (parsed.hostname or "").lower().removesuffix(".")
+    if not raw_host:
+        return "unknown"
+    if ":" in raw_host:
+        ipv6 = _canonical_ipv6(raw_host)
+        if ipv6 is None:
+            raise ValueError(f"invalid IPv6 site key: {raw_host!r}")
+        return ipv6
+    host = raw_host
     if host.startswith("www."):
         host = host[4:]
     path_parts = [part for part in parsed.path.split("/") if part]
@@ -66,28 +123,29 @@ def site_key(url: str) -> str:
 
 
 def normalize_site_key(value: str | None) -> str:
-    """Return the canonical key for a URL, bare host, or stored site key.
+    """Return the canonical key for a URL, bare host, bare IPv6, or GitHub category key.
 
     ``site_key`` needs a full URL, while the ``site`` commands also accept the
-    keys printed by ``site stats`` (which can carry a path grouping such as
-    ``github.com/repo``). Both forms must address the same row.
+    keys printed by ``site stats`` (bare IPv6 or the four GitHub category keys).
+    Arbitrary paths, bare ports, bracketed literals, scope IDs and malformed
+    hostnames are rejected with ``ValueError``.
     """
     text = str(value or "").strip()
     if not text:
         return "unknown"
+    if any(ord(char) < 32 or ord(char) == 127 for char in text):
+        raise ValueError(f"invalid site key: {value!r}")
     if "://" in text:
-        return site_key(text)
+        key = site_key(text)
+        if key in _GITHUB_CATEGORY_KEYS or key == "unknown":
+            return key
+        return _canonical_host(key)
     if "/" in text:
-        return text.lower().rstrip("/")
-    try:
-        parsed = urlsplit("//" + text)
-        parsed.port  # A bare IPv6 site key has no port suffix; keep it verbatim.
-    except ValueError:
-        return text.lower()
-    host = (parsed.hostname or text).lower().rstrip(".")
-    if host.startswith("www."):
-        host = host[4:]
-    return host or "unknown"
+        candidate = text.lower()
+        if candidate in _GITHUB_CATEGORY_KEYS:
+            return candidate
+        raise ValueError(f"invalid site key: {value!r}")
+    return _canonical_host(text)
 
 
 @dataclass
@@ -111,10 +169,28 @@ class SiteScraperMemory:
         self._updates: list[dict] = []
         self._sanitize_history()
 
+    def _history_is_sanitized(self) -> bool:
+        with self.store.connect() as conn:
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='privacy_migrations'"
+            ).fetchone():
+                return False
+            return (
+                conn.execute(
+                    "SELECT 1 FROM privacy_migrations WHERE name='site-origin-v1'"
+                ).fetchone()
+                is not None
+            )
+
     def _sanitize_history(self) -> None:
         # Independent data-migration marker: no state schema version change.
         # Raw historical diagnostics are deliberately discarded; aggregate
         # counts, site keys, pins and cooldowns are retained unchanged.
+        # Read-only fast path avoids taking a write lock on every open once
+        # the marker is present; re-check inside BEGIN IMMEDIATE so concurrent
+        # opens on an unmigrated DB still execute the migration exactly once.
+        if self._history_is_sanitized():
+            return
         with self.store.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("CREATE TABLE IF NOT EXISTS privacy_migrations (name TEXT PRIMARY KEY)")
