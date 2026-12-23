@@ -73,11 +73,44 @@ pub fn state_path(environment: &RuntimeEnvironment) -> Option<PathBuf> {
     home_path(environment)
 }
 
+fn is_valid_hostname(site: &str) -> bool {
+    // Match Python url_security.normalize_http_host label contract: ASCII lowercase
+    // alphanumeric, underscore or hyphen, never leading/trailing hyphen.
+    !site.is_empty()
+        && site.len() <= 253
+        && site.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        })
+}
+
 fn validate_site(site: &str) -> Result<(), String> {
+    const INVALID: &str = "站点必须为有效主机名或 IPv6 地址，不含 URL、路径或端口";
     // Exact categories emitted by Python site_memory.site_key; never arbitrary paths.
-    if matches!(site, "github.com/repo" | "github.com/issues" | "github.com/pull" | "github.com/discussions") { return Ok(()); }
-    if site.to_ascii_lowercase() != site || site.len() > 253 || site.is_empty() || site.split('.').any(|label| label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-') || !label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) {
-        return Err("站点必须为有效主机名，不含 URL、路径或端口".into());
+    if matches!(
+        site,
+        "github.com/repo" | "github.com/issues" | "github.com/pull" | "github.com/discussions"
+    ) {
+        return Ok(());
+    }
+    if site.to_ascii_lowercase() != site {
+        return Err(INVALID.into());
+    }
+    if site.contains(':') {
+        // Bare lowercase IPv6 literal only (accepts existing uncompressed keys);
+        // rejects brackets, ports, paths and zone/scope identifiers.
+        if site.parse::<std::net::Ipv6Addr>().is_ok() {
+            return Ok(());
+        }
+        return Err(INVALID.into());
+    }
+    if !is_valid_hostname(site) {
+        return Err(INVALID.into());
     }
     Ok(())
 }
