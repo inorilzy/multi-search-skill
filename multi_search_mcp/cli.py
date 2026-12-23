@@ -5,6 +5,7 @@ import argparse
 import io
 import importlib.metadata
 import json
+import os
 import sys
 import time
 from collections.abc import Sequence
@@ -32,6 +33,7 @@ from .src.support import debug_log
 from .src.support.auth import classify_error
 from .src.support.backends import ACCEPTED_BACKENDS
 from .src.support.format import format_scrapes, ranking_mode_label
+from .src.support.home import app_data_dir
 from .src.support.models import ERROR_KIND_RATE_LIMIT
 from .src.support.secrets import scrub_secrets
 
@@ -474,7 +476,7 @@ def main(
     except Exception as exc:  # noqa: BLE001 - CLI boundary should be explicit and terse
         # The last line of defence for secrets: a provider or store error that
         # embeds a key, token, or cookie is redacted before it reaches stdout/stderr.
-        message = scrub_secrets(exc, limit=2000)
+        message = scrub_secrets(exc, _cli_error_secrets(), limit=2000)
         debug_log.event(
             "cli_exit", elapsed_ms=debug_log.elapsed_ms(started), exit_code=1,
             error=message, error_class=type(exc).__name__,
@@ -517,6 +519,44 @@ def _debug_log_setting() -> bool:
         return runtime.load_config_safe(None).get("debug_log") is True
     except Exception:  # noqa: BLE001 - the command itself reports a broken config
         return False
+
+
+def _cli_error_secrets() -> list[Any]:
+    """Collect known runtime secrets read-only, without config reads or disk writes."""
+    from .src.state.keys import KEY_ENV_PAIRS, KEYS_FILE_NAME, credential_entries
+
+    found: list[Any] = []
+    for env_name, key_name in KEY_ENV_PAIRS:
+        # TWITTER_COOKIES_PATH is a file path reference, not the cookie secret.
+        if key_name == "twitter_cookies":
+            continue
+        value = os.environ.get(env_name)
+        if value:
+            found.append(value)
+    for env_name in ("SYSTEMONE_API_KEY", "BRAVE_DASHBOARD_COOKIE", "EXA_DASHBOARD_COOKIE"):
+        value = os.environ.get(env_name)
+        if value:
+            found.append(value)
+    # Read keys.json directly so error handling never triggers the legacy copy in default_keys_file().
+    try:
+        keys_path = app_data_dir() / KEYS_FILE_NAME
+        if keys_path.is_file():
+            data = json.loads(keys_path.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict):
+                entries = credential_entries(data)
+                entries.pop("twitter_cookies", None)
+                if isinstance(entries.get("twitter"), str):
+                    entries.pop("twitter", None)
+                found.append(entries)
+    except Exception:  # noqa: BLE001 - best effort; corrupt keys.json is reported by the error itself
+        pass
+    try:
+        from .src.plugins import oauth_store
+
+        found.extend(oauth_store.secret_values())
+    except Exception:  # noqa: BLE001 - best effort; corrupt oauth.json is reported by the error itself
+        pass
+    return found
 
 
 def entrypoint() -> None:
