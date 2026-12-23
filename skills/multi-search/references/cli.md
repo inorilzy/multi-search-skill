@@ -5,7 +5,7 @@ The CLI runs Core directly; no MCP server or MCP client configuration is needed.
 
 ## Install
 
-Current package version is 0.4.3 (matching the desktop manifests; online release status is not verified here). From the repository root, run:
+Current package version is 0.4.4 (matching the desktop manifests; online release status is not verified here). From the repository root, run:
 
 ```sh
 uv tool install --force .
