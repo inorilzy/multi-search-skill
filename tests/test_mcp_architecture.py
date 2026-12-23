@@ -1356,9 +1356,10 @@ class PluginEntryLayerTests(unittest.TestCase):
                 self.assertEqual(config_module.resolve_config_path(), cfg)
 
     def test_load_config_missing_default_returns_empty_without_raising(self):
-        missing = Path(tempfile.gettempdir()) / "definitely-missing-multi-search-config.json"
-        with mock.patch.object(config_module, "resolve_config_path", return_value=missing):
-            self.assertEqual(config_module.load_config(), {})
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "definitely-missing-multi-search-config.json"
+            with mock.patch.object(config_module, "resolve_config_path_source", return_value=(missing, "defaults")):
+                self.assertEqual(config_module.load_config(), {})
 
 class PluginNormUrlTests(unittest.TestCase):
     def test_drops_tracking_params(self):

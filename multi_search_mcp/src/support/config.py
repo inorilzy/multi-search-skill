@@ -89,7 +89,7 @@ def _sqlite_settings_state() -> tuple[Path, str]:
     path = config_db_path()
     if not path.exists():
         return path, "absent"
-    from .config_db import ConfigDatabase, ConfigDatabaseError
+    from multi_search_mcp.src.support.config_db import ConfigDatabase, ConfigDatabaseError
 
     try:
         with ConfigDatabase(path).connect() as conn:
@@ -159,7 +159,7 @@ def load_config(path: str | None = None) -> dict:
     if path is None:
         resolved, source = resolve_config_path_source()
         if source == "sqlite":
-            from .config_db import ConfigDatabase, ConfigDatabaseError
+            from multi_search_mcp.src.support.config_db import ConfigDatabase, ConfigDatabaseError
             try:
                 return ConfigDatabase(resolved).read_settings()
             except ConfigDatabaseError as exc:
