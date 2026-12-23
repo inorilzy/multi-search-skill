@@ -201,13 +201,7 @@ pub(crate) fn view_with_timeout(
     timeout: Duration,
 ) -> Result<UsageView, String> {
     let provider = validate_provider(provider)?;
-    let names: Vec<String> = crate::source_catalog::catalog()
-        .env
-        .providers
-        .values()
-        .flatten()
-        .cloned()
-        .collect();
+    let names = crate::balance::credentials_for(provider.as_deref(), true);
     let credentials: Vec<&str> = names.iter().map(String::as_str).collect();
     let output = crate::process::bounded_with(
         cli,
