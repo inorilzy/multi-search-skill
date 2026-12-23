@@ -299,6 +299,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--credential",
         help="credential entry declared by the plugin (default: the plugin key provider)",
     )
+    logout_parser.add_argument(
+        "--method", choices=("api", "chrome"),
+        help="chrome selects the local Brave/Exa dashboard session; brave_dashboard and "
+             "exa_admin default to chrome. Use --credential exa_admin --method api for the management key.",
+    )
     _add_format_argument(logout_parser)
     logout_parser.set_defaults(handler=_handle_logout)
 
@@ -721,7 +726,7 @@ def _handle_logout(args: argparse.Namespace) -> dict[str, Any]:
     from .src.plugins.login import LoginError, logout
 
     try:
-        return logout(args.provider, args.credential)
+        return logout(args.provider, args.credential, method=args.method)
     except LoginError as exc:
         raise CLIUsageError(str(exc)) from exc
 
