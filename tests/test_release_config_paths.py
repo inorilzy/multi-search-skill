@@ -3,8 +3,10 @@ import importlib.util
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +21,27 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 def _missing_home_config(root: Path) -> Path:
     return root / "home" / ".multi-search" / "multi-search-config.json"
+
+
+def _create_config_db(path: Path, raw_data: str | None = None, *, user_version: int = 1) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE settings(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL)")
+        conn.execute(f"PRAGMA user_version={int(user_version)}")
+        if raw_data is not None:
+            conn.execute("INSERT INTO settings(id,data) VALUES(1,?)", (raw_data,))
+
+
+def _load_standalone_config(root: Path, module_name: str):
+    site_packages = root / "site-packages"
+    module_path = site_packages / "multi_search_mcp" / "src" / "support" / "config.py"
+    module_path.parent.mkdir(parents=True, exist_ok=True)
+    module_path.write_text(Path(config.__file__).read_text(encoding="utf-8"), encoding="utf-8")
+    (site_packages / "multi-search-config.json").write_text('{"type": "decoy-site-packages"}', encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(module_name, module_path)
+    installed = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installed)
+    return installed
 
 
 class SourceCheckoutDetectionTests(unittest.TestCase):
@@ -86,6 +109,89 @@ class SourceCheckoutDetectionTests(unittest.TestCase):
                 self.assertEqual(installed.user_config_path(), expected)
                 self.assertEqual(installed.resolve_config_path_source(), (expected, "defaults"))
                 self.assertNotIn("site-packages", str(installed.resolve_config_path()))
+
+    def test_standalone_loaded_module_reads_sqlite_and_keeps_precedence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            installed = _load_standalone_config(root, "multi_search_installed_config_sqlite")
+
+            profile = root / "profile"
+            posix_home = root / "posix-home"
+            profile_db = profile / ".multi-search" / "config.sqlite"
+            posix_db = posix_home / ".multi-search" / "config.sqlite"
+            empty_db = root / "empty-config.sqlite"
+            user_json = profile / ".multi-search" / "multi-search-config.json"
+            explicit_json = root / "explicit.json"
+
+            _create_config_db(profile_db, '{"timeout": 7}')
+            _create_config_db(posix_db, '{"timeout": 99}')
+            _create_config_db(empty_db, None)
+            user_json.parent.mkdir(parents=True, exist_ok=True)
+            user_json.write_text('{"timeout": 55}', encoding="utf-8")
+            explicit_json.write_text('{"timeout": 9}', encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {
+                "USERPROFILE": str(profile),
+                "HOME": str(posix_home),
+                installed.CONFIG_ENV_VAR: "",
+                installed.CONFIG_DB_ENV: "",
+            }):
+                self.assertEqual(installed.resolve_config_path_source(), (profile_db, "sqlite"))
+                self.assertEqual(installed.load_config(), {"timeout": 7})
+
+            with mock.patch.dict(os.environ, {
+                "USERPROFILE": str(profile),
+                "HOME": str(posix_home),
+                installed.CONFIG_ENV_VAR: str(explicit_json),
+                installed.CONFIG_DB_ENV: "",
+            }):
+                self.assertEqual(installed.resolve_config_path_source(), (explicit_json, "env"))
+                self.assertEqual(installed.load_config(), {"timeout": 9})
+
+            with mock.patch.dict(os.environ, {
+                "USERPROFILE": str(profile),
+                "HOME": str(posix_home),
+                installed.CONFIG_ENV_VAR: "",
+                installed.CONFIG_DB_ENV: str(empty_db),
+            }):
+                self.assertEqual(installed.resolve_config_path_source(), (user_json, "user"))
+                self.assertEqual(installed.load_config(), {"timeout": 55})
+
+            missing_user = _missing_home_config(root)
+            with mock.patch.object(installed, "USER_CONFIG_PATH", missing_user), \
+                 mock.patch.dict(os.environ, {
+                     "USERPROFILE": str(profile),
+                     "HOME": str(posix_home),
+                     installed.CONFIG_ENV_VAR: "",
+                     installed.CONFIG_DB_ENV: str(empty_db),
+                 }):
+                self.assertEqual(installed.resolve_config_path_source(), (missing_user, "defaults"))
+                self.assertEqual(installed.load_config(), {})
+
+    def test_standalone_loaded_module_fails_closed_on_corrupt_sqlite(self):
+        cases = (
+            ("unsupported-version", '{"timeout": 7}', 2),
+            ("corrupt-json", "{broken", 1),
+        )
+        for name, raw_data, version in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                installed = _load_standalone_config(root, f"multi_search_installed_config_corrupt_{version}")
+                db = root / "config.sqlite"
+                _create_config_db(db, raw_data, user_version=version)
+                user_json = root / "profile" / ".multi-search" / "multi-search-config.json"
+                user_json.parent.mkdir(parents=True, exist_ok=True)
+                user_json.write_text('{"timeout": 55}', encoding="utf-8")
+
+                with mock.patch.dict(os.environ, {
+                    "USERPROFILE": str(root / "profile"),
+                    "HOME": str(root / "posix-home"),
+                    installed.CONFIG_ENV_VAR: "",
+                    installed.CONFIG_DB_ENV: str(db),
+                }):
+                    self.assertEqual(installed.resolve_config_path_source(), (db, "sqlite"))
+                    with self.assertRaises(installed.ConfigError):
+                        installed.load_config()
 
 
 class SourceTreeFallbackTests(unittest.TestCase):
