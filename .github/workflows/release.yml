@@ -1,13 +1,14 @@
 name: Signed Windows release
 
-# Builds the signed desktop installer. Manual only: it needs the signing secrets.
+# Builds the signed desktop installer via the shared prepare_desktop_release.py path.
+# Manual only: signing is mandatory and secrets are scoped solely to Windows signing steps.
 # xkit-py is installed from PyPI via cli-bundle-requirements.txt (--require-hashes),
 # so the workflow does not need an xkit checkout or source flag.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "CLI version the bundle reports (e.g. 0.4.0)"
+        description: "Release version matching pyproject.toml (e.g. 0.4.3)"
         required: true
 
 permissions:
@@ -16,47 +17,88 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    timeout-minutes: 90
     env:
-      # Signing is mandatory here: an unsigned launcher, app or installer fails the build.
-      WINDOWS_SIGN_REQUIRED: "1"
-      WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
-      WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
-      WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      RELEASE_TARGET: windows
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - name: Validate requested release version
+        run: |
+          python scripts/prepare_desktop_release.py --phase validate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       # rustup reads rust-toolchain.toml; build_cli_release.py refuses any other rustc version.
-      - name: Install the pinned Rust toolchain
-        run: rustup show active-toolchain
-      - name: Build the project wheel and record its hash in this pipeline
-        shell: pwsh
+      - name: Prepare pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install Python wheel builder
         run: |
           python -m pip install build
-          python -m build --wheel --outdir dist/wheel
-          $wheel = Get-ChildItem dist/wheel/*.whl | Select-Object -First 1
-          "WHEEL=$($wheel.FullName)" >> $env:GITHUB_ENV
-          "WHEEL_SHA256=$((Get-FileHash $wheel.FullName -Algorithm SHA256).Hash.ToLower())" >> $env:GITHUB_ENV
-      - name: Download the locked CPython archive
-        shell: pwsh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare locked inputs and warm offline uv cache
         run: |
-          $lock = Get-Content scripts/build-inputs.lock.json | ConvertFrom-Json
-          $python = $lock.targets.windows.python
-          New-Item -ItemType Directory -Force dist/inputs | Out-Null
-          Invoke-WebRequest $python.url -OutFile "dist/inputs/$($python.archive)"
-          "PYTHON_ARCHIVE=$(Resolve-Path "dist/inputs/$($python.archive)")" >> $env:GITHUB_ENV
+          python scripts/prepare_desktop_release.py --phase inputs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Locate Windows signing tools
+        run: |
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $tool) { throw 'Windows SDK signtool is required for signed Windows releases' }
+          $tool.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Build, verify and sign the CLI bundle
-        shell: pwsh
-        run: >
-          python scripts/build_cli_release.py --require-signing
-          --python-archive "$env:PYTHON_ARCHIVE"
-          --wheel "$env:WHEEL" --wheel-sha256 "$env:WHEEL_SHA256"
-          --version "${{ inputs.version }}"
-      - name: Build the signed installer
-        shell: pwsh
+        env:
+          # Signing is mandatory here: an unsigned launcher, app or installer fails the build.
+          WINDOWS_SIGN_REQUIRED: "1"
+          WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
+        run: |
+          python scripts/prepare_desktop_release.py --phase bundle --require-signing
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install locked desktop dependencies
         working-directory: desktop
         run: |
-          $env:MULTI_SEARCH_SIGN_SCRIPT = (Resolve-Path ../scripts/sign_windows.py).Path
           npm ci
-          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check desktop types
+        working-directory: desktop
+        run: |
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the signed installer
+        working-directory: desktop
+        env:
+          WINDOWS_SIGN_REQUIRED: "1"
+          WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
+        run: |
+          npm run tauri -- build --config ../dist/windows-bundle.conf.json --bundles nsis -- --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Stage installer, checksums and verify signature
+        run: |
+          python scripts/prepare_desktop_release.py --phase package-artifacts --require-signature
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload signed Windows installer artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed-release
+          path: dist/release-assets/windows
+          if-no-files-found: error
+          retention-days: 30
