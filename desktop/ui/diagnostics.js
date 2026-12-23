@@ -135,10 +135,13 @@ export async function mountDiagnostics(root, api, { pollInterval = 150, signal, 
           link.target = '_blank';
           row.append(' ', link);
         }
-        if (item?.snippet) {
-          const snippet = root.ownerDocument.createElement('p');
-          snippet.textContent = item.snippet;
-          row.append(snippet);
+        // The CLI puts the summary in `content`; `snippet` is the older field. Page bodies live in
+        // `payload.scrapes` and are not used as a summary.
+        const summaryText = [item?.content, item?.snippet].find(text => typeof text === 'string' && text.trim());
+        if (summaryText) {
+          const summary = root.ownerDocument.createElement('p');
+          summary.textContent = summaryText;
+          row.append(summary);
         }
         if (item?.source) {
           const source = root.ownerDocument.createElement('span');
