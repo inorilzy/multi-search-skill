@@ -25,7 +25,7 @@ def load_runtime_key_context(config: dict | None = None) -> KeyLoad:
     Twitter cookies always come from a file reference. A legacy
     ``twitter_cookies_mode`` setting (including ``managed``) is ignored.
     """
-    reference = config_str(config or {}, "twitter_cookies_path") or None
+    reference = config_str(config or {}, "twitter_cookies_path").strip() or None
     if reference is None:
         # Keep the original call shape when config carries no Twitter reference.
         loaded = load_keys()

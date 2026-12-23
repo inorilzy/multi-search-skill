@@ -324,8 +324,18 @@ def _source_rows(file_keys: dict, environ: Mapping[str, str]) -> dict[str, dict]
 
 def _load_keys_result(keys_file: str | Path | None, environ: Mapping[str, str]) -> dict:
     keys = _read_keys_file(_resolve_keys_file(keys_file))
+    for twitter_key in ("twitter", "twitter_cookies"):
+        raw_twitter = keys.get(twitter_key)
+        if isinstance(raw_twitter, str):
+            trimmed = raw_twitter.strip()
+            if trimmed:
+                keys[twitter_key] = trimmed
+            else:
+                keys.pop(twitter_key, None)
     for env_name, key_name in KEY_ENV_PAIRS:
         val = environ.get(env_name)
+        if env_name == "TWITTER_COOKIES_PATH" and isinstance(val, str):
+            val = val.strip()
         if val:
             keys[key_name] = val
             if env_name == "TWITTER_COOKIES_PATH":
@@ -343,8 +353,11 @@ def load_keys_detailed(
     environ = os.environ if environ is None else environ
     keys = _load_keys_result(keys_file, environ)
     # Config reference: below the env path, above the keys file's twitter entry.
-    if not environ.get("TWITTER_COOKIES_PATH") and twitter_cookies_path:
-        keys["twitter"] = twitter_cookies_path
+    env_twitter = environ.get("TWITTER_COOKIES_PATH")
+    has_env_twitter = bool(env_twitter.strip() if isinstance(env_twitter, str) else env_twitter)
+    config_twitter = twitter_cookies_path.strip() if isinstance(twitter_cookies_path, str) else twitter_cookies_path
+    if not has_env_twitter and config_twitter:
+        keys["twitter"] = config_twitter
     return KeyLoad(keys=keys, errors={})
 
 
