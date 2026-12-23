@@ -61,7 +61,7 @@ def compile_launcher(
     rust_target: str | None = None,
     *,
     environ=None,
-    runner=subprocess.run,
+    runner=None,
 ) -> Path:
     if not source.is_file():
         raise BundleError(f"launcher source is missing: {source}")
@@ -69,7 +69,8 @@ def compile_launcher(
     command = ["rustc", "--edition=2021", "-O", str(source), "-o", str(output)]
     if rust_target:
         command.extend(["--target", rust_target])
-    result = runner(command, capture_output=True, text=True, env=strip_signing_env(environ))
+    active_runner = subprocess.run if runner is None else runner
+    result = active_runner(command, capture_output=True, text=True, env=strip_signing_env(environ))
     if result.returncode != 0 or not output.is_file():
         raise BundleError(f"launcher compile failed: {result.stderr.strip()}")
     return output
@@ -116,9 +117,10 @@ def _uv_install(
     platform_tag: str,
     *,
     environ=None,
-    runner=subprocess.run,
+    runner=None,
 ) -> None:
-    result = runner(
+    active_runner = subprocess.run if runner is None else runner
+    result = active_runner(
         ["uv", "pip", "install", "--offline", "--no-deps", *args, "--target", str(site),
          "--python-platform", platform_tag, "--python-version", PYTHON_VERSION],
         capture_output=True,
@@ -136,7 +138,7 @@ def install_runtime(
     target: str = "windows",
     *,
     environ=None,
-    runner=subprocess.run,
+    runner=None,
 ) -> None:
     """Populate the runtime's site-packages offline: pinned hashed deps and the project wheel.
 
