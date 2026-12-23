@@ -78,7 +78,7 @@ npm --prefix desktop run typecheck
 
 桌面端输出当纯文本展示并脱敏。测试使用一次性 profile 与受控 HTTP，不能证明真实付费源可用。原生窗口验收使用 `scripts/desktop_acceptance.py`，需要先在隔离 `.wheel-venv` 安装本地 wheel；`scripts/desktop_native_acceptance.py` 只验 native API 链路，不是窗口替代。
 
-**子进程环境边界。** 桌面进程不会把自身环境变量原样传给 CLI。`desktop/src-tauri/src/process.rs` 只放行系统基础变量（`PATH`、`SYSTEMROOT`、`USERPROFILE`/`HOME`、`TEMP`/`TMP` 等）、编码相关变量以及桌面自有的 `MULTI_SEARCH_*` 选择器，再加上本次调用所需的那一个 key；其余命中 `API_KEY`/`TOKEN`/`SECRET`/`PASSWORD` 等敏感标记的变量都不会下传。
+**子进程环境边界。** 桌面进程不会把自身环境变量原样传给 CLI。`desktop/src-tauri/src/process.rs` 只放行系统基础变量（`PATH`、`SYSTEMROOT`、`USERPROFILE`/`HOME`、`TEMP`/`TMP` 等）、编码相关变量以及桌面自有的 `MULTI_SEARCH_*` 选择器，再加上本次操作所需的最小凭据集（例如匹配服务商的控制台 Cookie、启用正文抓取时的抓取凭据与 `TWITTER_COOKIES_PATH`，以及 X Chrome 登录检测路径冲突所需的 `TWITTER_COOKIES_PATH`）；其余命中 `API_KEY`/`TOKEN`/`SECRET`/`PASSWORD`/`COOKIE` 等敏感标记的变量都不会下传。
 
 **query 的命令行暴露面（已知取舍）。** 测试搜索通过 `multi-search search [options] -- <query>` 调用，query 因此出现在 CLI 进程的命令行参数中，本机同一用户或其他具备进程列表读取权限的程序可以看到它。当前保留 argv 传递而不是改为 stdin：CLI 的公开入口和现有脚本/测试都以位置参数定义 query，改为 stdin 需要新增协议。桌面端自身不记录日志；在「05 搜索设置」打开「记录搜索详情」后，它调用的 CLI 会把每次搜索写入本机调试日志（见 Troubleshooting），输出展示仍会脱敏，但这不改变 argv 对同机进程可见这一事实。
 
@@ -320,11 +320,11 @@ python -m multi_search_mcp.src.state.mark_exhausted <jina-key>
 
 ### 登录与退出
 
-`multi-search login <provider> [--method api|oauth|chrome] [--credential <entry>] [--account <id>] [--format json|human|markdown|jsonl|text] [--no-browser] [--timeout <秒>]`（`json`/`human`/`markdown` 用于 api，`jsonl`/`text` 用于 oauth / chrome）
+`multi-search login <provider> [--method api|oauth|chrome] [--credential <entry>] [--account <id>] [--format json|human|markdown|jsonl|text] [--no-browser] [--timeout <秒>]`（`json`/`human`/`markdown`/`text` 用于 api，`jsonl`/`text` 用于 oauth / chrome）
 
-- `--method api`（默认）：从 stdin 读取一行 Key，终端下不回显；写入 `~/.multi-search/keys.json` 的对应条目，保留其他条目，已有相同 Key 不重复追加。插件支持余额时会立即查一次并输出（只用于确认，失败不回滚已保存的 Key）。Exa 的余额管理 Key 用 `--credential exa_admin` 保存，环境变量 `EXA_SERVICE_KEY` 优先。`--account <id>`（仅 api）在写入后把该 Key 挂到指定账号，缺省进默认账号。
-- `--method oauth`：逐行输出事件，默认 text；`--format jsonl` 输出 `open_url` / `waiting` / `complete` / `error` 对象。`--no-browser` 只输出 URL，不打开浏览器。Firecrawl 用 PKCE 浏览器授权，换到的 API Key 写入 `keys.json` 的 `firecrawl` 条目；Parallel 用 RFC 8628 设备码，得到只用于查余额的 Account API 令牌，写入 `~/.multi-search/oauth.json` 的 `parallel_account` 条目。默认超时 300 秒。
-- `--method chrome`：仅用于 Brave / Exa 的控制台会话。连接已授权的 Chrome，在其中打开固定服务商页面并取得该站点会话；验证额度接口成功后保存，逐行输出 `waiting` / `complete` / `error`。默认超时 300 秒，可取消；不申请或创建搜索 Key。`--no-browser` 不再调用系统打开链接的命令，登录标签页仍由已授权的 Chrome 连接创建。
+- `--method api`（默认）：先校验 `--format`（不支持 `jsonl`，非法格式以退出码 2 拒绝且不读 stdin、不写文件、不探测余额）；随后从 stdin 读取一行 Key，终端下不回显；写入 `~/.multi-search/keys.json` 的对应条目，保留其他条目，已有相同 Key 不重复追加。插件支持余额时会立即查一次并输出（只用于确认，失败不回滚已保存的 Key）。Exa 的余额管理 Key 用 `--credential exa_admin` 保存，环境变量 `EXA_SERVICE_KEY` 优先。`--account <id>`（仅 api）在写入后把该 Key 挂到指定账号，缺省进默认账号。
+- `--method oauth`：逐行输出事件，默认 text；`--format jsonl` 输出 `open_url` / `waiting` / `complete` / `error` 对象（存储或运行时异常也以结构化 `error` 事件输出并退出 1）。`--no-browser` 只输出 URL，不打开浏览器。Firecrawl 用 PKCE 浏览器授权，换到的 API Key 写入 `keys.json` 的 `firecrawl` 条目；Parallel 用 RFC 8628 设备码，得到只用于查余额的 Account API 令牌，写入 `~/.multi-search/oauth.json` 的 `parallel_account` 条目。默认超时 300 秒。
+- `--method chrome`：仅用于 Brave / Exa 的控制台会话。连接已授权的 Chrome，在其中打开固定服务商页面并取得该站点会话；验证额度接口成功后保存，逐行输出 `waiting` / `complete` / `error`（`--format jsonl` 下存储或运行时异常同样输出结构化 `error` 事件并退出 1）。默认超时 300 秒，可取消；不申请或创建搜索 Key。`--no-browser` 不再调用系统打开链接的命令，登录标签页仍由已授权的 Chrome 连接创建。
 - `multi-search logout <provider> [--credential <entry>] [--method api|chrome]` 每次只删除选定存储中的一个条目。Parallel 的 `parallel_account` 会先调用 revoke 再删除。目标不存在时返回 `removed: false`，不视为错误。
   - `logout brave` 和 `logout exa` 默认删除对应的搜索 Key 条目。加 `--method chrome` 只清除本机控制台会话，保留所有 API Key，不会退出浏览器或修改环境变量。
   - 指定 `--credential brave_dashboard` 或 `--credential exa_admin` 时默认只清除 Web 会话。即使只存有管理 Key 或重复退出，也不会回退删除 Key。删除 Exa 管理 Key 需指定 `--credential exa_admin --method api`，Web 会话保留。结果中的 `method` 标明选定的 `chrome` 或 `api`，`removed` 仅表示该存储中的删除结果。
