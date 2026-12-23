@@ -42,6 +42,7 @@ export const KEYS_FILE_NOTE = 'Key 以明文保存在 ~/.multi-search/keys.json�
 function sourceText(overview) {
   if (overview.effective_source === 'env') return overview.env_var ? `环境变量 ${overview.env_var}` : '环境变量';
   if (overview.effective_source === 'file') {
+    if (overview.usable === false) return 'Key 文件（~/.multi-search/keys.json），没有可用 Key';
     const count = overview.file_key_count;
     return typeof count === 'number' && count > 0
       ? `Key 文件（~/.multi-search/keys.json）中的 ${count} 个 Key`

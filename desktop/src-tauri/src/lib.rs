@@ -417,7 +417,7 @@ pub mod credential_fixture {
         let entry = entry(source)?;
         let key_sources = credential_commands::core_key_sources(doctor);
         let mut overview = credential_commands::overview(variables, &entry);
-        credential_commands::apply_core_source(&mut overview, key_sources.get(entry.provider));
+        credential_commands::apply_core_source(&mut overview, key_sources.get(entry.provider), variables);
         Ok(overview)
     }
     pub fn resolve(source: &str) -> Result<(&'static str, &'static str), String> {

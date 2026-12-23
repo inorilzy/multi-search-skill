@@ -91,6 +91,12 @@ pub struct CredentialOverview {
     /// Effective source Core reports: env | file | none. Before Core answers it is `file` when the
     /// keys file has this provider, else `none`. New values may appear; UI falls back to a raw string.
     pub effective_source: String,
+    /// Whether `effective_source` provides a usable key; the source alone does not say so (a file
+    /// entry may be malformed). Absent when it cannot be judged: no entry, Cookies, or an unknown
+    /// source. The UI then falls back to `effective_source`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub usable: Option<bool>,
     /// Name (never value) of the environment variable Core found set. Absent without a Core row.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -160,12 +166,24 @@ pub(crate) fn core_key_sources(payload: &Value) -> BTreeMap<String, CoreKeySourc
 
 /// Overwrite the fields Core owns with Core's answer. Only called at the command
 /// boundary; unit tests may omit it and use the local answer below.
-pub(crate) fn apply_core_source(overview: &mut CredentialOverview, core: Option<&CoreKeySource>) {
+pub(crate) fn apply_core_source(
+    overview: &mut CredentialOverview,
+    core: Option<&CoreKeySource>,
+    variables: &BTreeMap<String, String>,
+) {
     let Some(core) = core else { return };
     overview.env_var = Some(core.env_vars_set.last().cloned().unwrap_or_default());
     overview.file_key_count = Some(core.file_key_count);
     if !core.effective_source.is_empty() {
         overview.effective_source = core.effective_source.clone();
+        overview.usable = match core.effective_source.as_str() {
+            // Core already found the variable non-empty; only a value it cannot send is unusable.
+            "env" => Some(core.env_vars_set.last().and_then(|name| variables.get(name))
+                .is_none_or(|value| credential::validate_key(value).is_ok())),
+            "file" => overview.usable,
+            "none" => Some(false),
+            _ => None,
+        };
     }
 }
 
@@ -178,7 +196,7 @@ fn local_effective_source(store_state: &str) -> &'static str {
 }
 
 pub(crate) fn overview(variables: &BTreeMap<String, String>, entry: &SourceEntry) -> CredentialOverview {
-    let store = credential::status_of(credential::load(variables, entry.provider));
+    let (store, usable) = credential::inspect(variables, entry.provider);
     // Env precedence and the key count are Core's answer (`apply_core_source`); the desktop
     // never re-derives them, so they start empty.
     let effective_source = local_effective_source(&store.state).to_string();
@@ -191,6 +209,8 @@ pub(crate) fn overview(variables: &BTreeMap<String, String>, entry: &SourceEntry
         file_key_count: None,
         store,
         effective_source,
+        // Cookies are not API keys; their session status is checked separately.
+        usable: usable.filter(|_| entry.provider != "twitter"),
         key_application_available: application.is_some(),
         key_application_open_supported: browser_open_supported(),
         key_application_url: application.map(str::to_string),
@@ -659,6 +679,10 @@ pub(crate) fn supports_search_progress(doctor: &Value) -> bool {
 #[cfg(test)]
 #[path = "credential_commands_t05.rs"]
 mod sources_t05;
+
+#[cfg(test)]
+#[path = "../tests/credential_usability.rs"]
+mod credential_usability;
 
 #[cfg(test)]
 mod tests {

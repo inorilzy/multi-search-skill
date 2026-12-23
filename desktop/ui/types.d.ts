@@ -75,6 +75,12 @@ store: CredentialStatus,
  */
 effective_source: string, 
 /**
+ * Whether `effective_source` provides a usable key; the source alone does not say so (a file
+ * entry may be malformed). Absent when it cannot be judged: no entry, Cookies, or an unknown
+ * source. The UI then falls back to `effective_source`.
+ */
+usable?: boolean, 
+/**
  * Name (never value) of the environment variable Core found set. Absent without a Core row.
  */
 env_var?: string, 

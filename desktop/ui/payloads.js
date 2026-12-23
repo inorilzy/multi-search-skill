@@ -31,8 +31,8 @@ const schema = (fields) => ({ fields });
 
 // One entry per public command payload type emitted by tests/ui_contract.rs.
 // Keep comments OUT of the schema({ ... }) bodies: ui_contract.rs splits each body on commas.
-// CredentialOverview.env_var/file_key_count are optional in Rust (`?:`) and
-// present only when Core's doctor report has a row; SettingsInput.timeout null keeps the stored value.
+// CredentialOverview.usable/env_var/file_key_count are optional in Rust (`?:`) and
+// present only when the backend can judge them; SettingsInput.timeout null keeps the stored value.
 // Field order matches `types.d.ts`. Adding a new status variant in Rust does
 // NOT require updating this file — only adding a *field* does.
 export const schemas = {
@@ -89,7 +89,7 @@ export const schemas = {
   CredentialStatus: schema({ state: 's', saved_at: 'nn', error: 's' }),
   CredentialOverview: schema({
     source: 's', store: 'CredentialStatus', effective_source: 's',
-    env_var: 'so', file_key_count: 'no',
+    usable: 'bo', env_var: 'so', file_key_count: 'no',
     key_application_available: 'b', key_application_open_supported: 'b', key_application_url: 'so',
   }),
   CredentialValue: schema({ value: 's', snapshot: 's' }),
