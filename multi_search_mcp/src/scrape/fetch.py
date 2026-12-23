@@ -15,6 +15,7 @@ from ..state.keys import credential_entries
 from ..state.source_registry import SourceRegistry
 from ..state.state_store import StateStore
 from ..support import debug_log
+from ..support.backends import KEYED_BACKENDS, backend_provider
 from ..support.config import resolve_nonnegative
 from ..support.requests import FetchSourceRequest, ScrapeRequest
 from ..support.url_security import validate_public_http_url
@@ -241,6 +242,14 @@ def run_fetch_source(
 def _scope_keys(keys: dict, source_providers: list, backends, platform_spec=None) -> dict:
     """Body-affecting credentials: scrape backends and platform scraper keys, not search keys."""
     wanted = {str(name) for name in (backends or [])}
+    scoped = {}
+    for channel in wanted.intersection(KEYED_BACKENDS):
+        provider = backend_provider(channel)
+        if provider != channel and platform_spec is None:
+            wanted.remove(channel)
+            # Include an absent pool explicitly: old split-channel scopes omitted
+            # the provider even when the body was fetched with a key.
+            scoped[provider] = keys.get(provider)
     for provider in source_providers:
         try:
             plugin = get_plugin(str(provider))
@@ -255,4 +264,5 @@ def _scope_keys(keys: dict, source_providers: list, backends, platform_spec=None
         key_name = getattr(getattr(capability, "operation", None), "key_name", None)
         if key_name:
             wanted.add(key_name)
-    return {name: value for name, value in keys.items() if name in wanted}
+    scoped.update((name, value) for name, value in keys.items() if name in wanted)
+    return scoped
