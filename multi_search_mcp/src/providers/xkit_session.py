@@ -16,6 +16,7 @@ from .xkit import (
     _display_path,
     load_twitter_cookies,
     read_twitter_session,
+    resolve_twitter_cookies_path,
     scrub_twitter_error,
     write_twitter_session,
 )
@@ -85,7 +86,11 @@ def _resolve_cookie_source(config: dict) -> tuple[str, str | dict | None]:
         return "settings", setting_path
 
     keys_data = _read_keys_file(default_keys_file())
-    raw = keys_data.get("twitter") or keys_data.get("twitter_cookies")
+    raw = keys_data.get("twitter")
+    if isinstance(raw, str) and not raw.strip():
+        raw = None
+    if not raw:
+        raw = keys_data.get("twitter_cookies")
     if not raw:
         return "none", None
     if isinstance(raw, dict):
@@ -179,7 +184,7 @@ def twitter_session_status(
     if isinstance(raw_path, dict):
         reference, path_display = raw_path, None
     else:
-        reference = os.path.expanduser(raw_path)
+        reference = resolve_twitter_cookies_path(raw_path)
         path_display = _display_path(reference)
 
     try:

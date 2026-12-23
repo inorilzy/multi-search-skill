@@ -17,6 +17,24 @@ class TwitterCookiesMissing(ValueError):
     """The Twitter cookie file does not exist (the source is not configured)."""
 
 
+DEFAULT_TWITTER_COOKIES_PATH = "~/.mcp-twikit/cookies.json"
+
+
+def resolve_twitter_cookies_path(path: str | os.PathLike[str] | None = "") -> str:
+    """Resolve a Twitter cookie file reference, expanding ``~`` consistently.
+
+    Empty or whitespace-only values fall back to ``~/.mcp-twikit/cookies.json``.
+    """
+    if path is None:
+        candidate = ""
+    else:
+        raw = os.fspath(path)
+        if isinstance(raw, bytes):
+            raw = os.fsdecode(raw)
+        candidate = raw.strip()
+    return os.path.expanduser(candidate or DEFAULT_TWITTER_COOKIES_PATH)
+
+
 def _display_path(path) -> str:
     """Shorten a path under the home directory so errors do not leak it."""
     value = os.fspath(path)
@@ -96,13 +114,13 @@ def _normalize_cookies(loaded) -> dict:
     return normalized
 
 
-def load_twitter_cookies(cookies: dict | str = "") -> dict:
+def load_twitter_cookies(cookies: dict | list | str | os.PathLike[str] = "") -> dict:
     if isinstance(cookies, dict) and not cookies:
         # Callers/tests pass an explicit empty dict to bypass disk loading.
         return cookies
     if isinstance(cookies, (dict, list)):
         return _normalize_cookies(cookies)
-    path = cookies or os.path.expanduser("~/.mcp-twikit/cookies.json")
+    path = resolve_twitter_cookies_path(cookies)
     if not os.path.exists(path):
         raise TwitterCookiesMissing(f"cookies file not found: {_display_path(path)}")
     try:

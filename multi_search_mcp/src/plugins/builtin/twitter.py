@@ -16,6 +16,19 @@ def _scraper():
     return twitter
 
 
+def _select_twitter_credential(keys: dict):
+    """Return the first non-empty Twitter credential entry in lookup priority order."""
+    source_keys = keys or {}
+    for entry in _TWITTER_CREDENTIAL_ENTRIES:
+        value = source_keys.get(entry)
+        if isinstance(value, str):
+            if value.strip():
+                return value
+        elif value:
+            return value
+    return ""
+
+
 def _twitter_credential_snapshot(keys: dict) -> PlatformCredentialSnapshot | None:
     """Resolve one normalized effective X cookie snapshot and its SHA-256 fingerprint.
 
@@ -28,11 +41,7 @@ def _twitter_credential_snapshot(keys: dict) -> PlatformCredentialSnapshot | Non
     """
     from ...providers.xkit import load_twitter_cookies
 
-    source_keys = keys or {}
-    raw = next(
-        (source_keys[entry] for entry in _TWITTER_CREDENTIAL_ENTRIES if source_keys.get(entry)),
-        "",
-    )
+    raw = _select_twitter_credential(keys)
     if not isinstance(raw, (str, os.PathLike, dict, list)):
         return None
     try:
@@ -73,7 +82,7 @@ def search_specs():
                 registry.search_twitter,
                 q,
                 cfg.counts["twitter"],
-                cfg.keys.get("twitter") or cfg.keys.get("twitter_cookies", ""),
+                _select_twitter_credential(cfg.keys),
                 timeout=ctx.timeout,
                 deadline=ctx.deadline, publish_partial=ctx.publish_partial,
             ),
