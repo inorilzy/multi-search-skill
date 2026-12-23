@@ -6,20 +6,20 @@ import json
 import time
 import uuid
 
-from ..plugins.registry import get_plugin, platform_scraper_for
+from ..plugins.registry import platform_scraper_for
 from ..search.candidate import canonicalize_url, make_source_id
-from ..search.capabilities import PROVIDER_CAPABILITIES, retention_policy_for_sources
+from ..search.capabilities import retention_policy_for_sources
 from ..state import runtime
 from ..state.content_store import ContentStore, ContentTooLargeError, DEFAULT_MAX_OBJECT_BYTES, max_acquisition_chars
 from ..state.keys import credential_entries
 from ..state.source_registry import SourceRegistry
 from ..state.state_store import StateStore
 from ..support import debug_log
-from ..support.backends import KEYED_BACKENDS, backend_provider
 from ..support.config import resolve_nonnegative
 from ..support.requests import FetchSourceRequest, ScrapeRequest
 from ..support.url_security import validate_public_http_url
 from ..support.validation import request_int
+from .cache_scope import _scope_keys
 from .scrape import scrape_url_smart, uses_delegated_backends, validate_delegated_url
 from .service import configured_scrape_backends, run_scrape_raw
 
@@ -237,32 +237,3 @@ def run_fetch_source(
         truncated=response["truncated"], persisted=response["persisted"],
     )
     return response
-
-
-def _scope_keys(keys: dict, source_providers: list, backends, platform_spec=None) -> dict:
-    """Body-affecting credentials: scrape backends and platform scraper keys, not search keys."""
-    wanted = {str(name) for name in (backends or [])}
-    scoped = {}
-    for channel in wanted.intersection(KEYED_BACKENDS):
-        provider = backend_provider(channel)
-        if provider != channel and platform_spec is None:
-            wanted.remove(channel)
-            # Include an absent pool explicitly: old split-channel scopes omitted
-            # the provider even when the body was fetched with a key.
-            scoped[provider] = keys.get(provider)
-    for provider in source_providers:
-        try:
-            plugin = get_plugin(str(provider))
-        except KeyError:
-            continue
-        if plugin.platform_scraper is not None:
-            wanted.update(plugin.platform_scraper.credential_entries)
-    if platform_spec is not None:
-        wanted.update(platform_spec.credential_entries)
-    for name in list(wanted):
-        capability = PROVIDER_CAPABILITIES.get(name)
-        key_name = getattr(getattr(capability, "operation", None), "key_name", None)
-        if key_name:
-            wanted.add(key_name)
-    scoped.update((name, value) for name, value in keys.items() if name in wanted)
-    return scoped
