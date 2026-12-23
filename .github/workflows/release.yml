@@ -81,7 +81,12 @@ jobs:
         run: |
           npm run typecheck
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build the signed installer
+      - name: Build Windows desktop binary
+        working-directory: desktop
+        run: |
+          npm run tauri -- build --config ../dist/windows-bundle.conf.json --no-bundle --no-sign -- --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Bundle and sign Windows installer
         working-directory: desktop
         env:
           WINDOWS_SIGN_REQUIRED: "1"
@@ -89,7 +94,7 @@ jobs:
           WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
           WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
         run: |
-          npm run tauri -- build --config ../dist/windows-bundle.conf.json --bundles nsis -- --locked
+          npm run tauri -- bundle --config ../dist/windows-bundle.conf.json --bundles nsis
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Stage installer, checksums and verify signature
         run: |

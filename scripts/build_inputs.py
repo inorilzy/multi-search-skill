@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -332,11 +333,27 @@ def pinned_rustc_version(toolchain: Path = TOOLCHAIN_FILE) -> str:
     return match.group(1)
 
 
-def check_rustc(expected: str | None = None, runner=subprocess.run) -> str:
+def strip_signing_env(environ=None) -> dict[str, str]:
+    """Return a copy of ``environ`` without Windows signing secrets or config flags."""
+    source = os.environ if environ is None else environ
+    return {
+        key: value
+        for key, value in source.items()
+        if not key.startswith("WINDOWS_SIGN_") and key != "MULTI_SEARCH_SIGN_SCRIPT"
+    }
+
+
+def check_rustc(expected: str | None = None, runner=subprocess.run, environ=None) -> str:
     """Require ``rustc --version`` to report the pinned version; return it."""
     expected = expected or pinned_rustc_version()
     try:
-        result = runner(["rustc", "--version"], capture_output=True, text=True, cwd=REPO)
+        result = runner(
+            ["rustc", "--version"],
+            capture_output=True,
+            text=True,
+            cwd=REPO,
+            env=strip_signing_env(environ),
+        )
     except OSError as error:
         raise BuildInputError(f"rustc is not available: {error}") from None
     output = (result.stdout or "").strip()

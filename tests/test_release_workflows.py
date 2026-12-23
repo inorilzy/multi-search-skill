@@ -269,16 +269,13 @@ class WorkflowStructureTests(unittest.TestCase):
                         if wf_name == "desktop-release.yml":
                             self.assertEqual(job_name, "build")
                             self.assertIn("matrix.target == 'windows'", step["if"])
-                            if step["name"] == "Locate Windows signing tools when configured":
-                                self.assertEqual(leaked, {"WINDOWS_SIGN_CERT_BASE64"})
-                                continue
+                            self.assertIn("steps.windows-signing.outputs.configured == 'true'", step["if"])
                         self.assertIn(
                             step["name"],
                             {
                                 "Build, verify and sign the CLI bundle",
-                                "Build the signed installer",
+                                "Bundle and sign Windows installer",
                                 "Build, verify and sign bundled CLI (Windows)",
-                                "Build Windows installer",
                             },
                         )
 
@@ -326,9 +323,15 @@ class PrepareDesktopReleaseTests(unittest.TestCase):
 
     def test_resolve_release_version_accepts_valid_inputs_and_rejects_bad_ones(self):
         self.assertEqual(prep.resolve_release_version({"RELEASE_VERSION": "0.4.3"}, root=self.root), "0.4.3")
-        self.assertEqual(prep.resolve_release_version({"RELEASE_TAG": "v0.4.3"}, root=self.root), "0.4.3")
         self.assertEqual(
-            prep.resolve_release_version({"RELEASE_VERSION": "0.4.3", "RELEASE_TAG": "v0.4.3"}, root=self.root),
+            prep.resolve_release_version({"RELEASE_TAG": "v0.4.3", "RELEASE_REF_TYPE": "tag"}, root=self.root),
+            "0.4.3",
+        )
+        self.assertEqual(
+            prep.resolve_release_version(
+                {"RELEASE_VERSION": "0.4.3", "RELEASE_TAG": "v0.4.3", "RELEASE_REF_TYPE": "tag"},
+                root=self.root,
+            ),
             "0.4.3",
         )
         for bad_env in (
@@ -488,7 +491,9 @@ class ReleaseArtifactContractTests(unittest.TestCase):
         self.assertEqual([item["role"] for item in report["files"]], ["installer", "cli_launcher"])
         self.assertEqual(report["files"][0]["sha256"], hashlib.sha256(installer.read_bytes()).hexdigest())
         self.assertEqual(report["files"][1]["sha256"], hashlib.sha256(launcher.read_bytes()).hexdigest())
-        assets, checksums = prep.verify_staged_artifacts("windows", root=self.root)
+        assets, checksums = prep.verify_staged_artifacts(
+            "windows", root=self.root, version="0.4.3", require_signature=True
+        )
         self.assertEqual([p.name for p in assets], ["Multi.Search_0.4.3_x64-setup.exe"])
         self.assertIn(assets[0].name, checksums.read_text(encoding="utf-8"))
 
@@ -516,15 +521,15 @@ class ReleaseArtifactContractTests(unittest.TestCase):
         self.assertFalse(report["required"])
         self.assertFalse(report["verified"])
         self.assertEqual(report["status"], "skipped_unsigned")
-        prep.verify_staged_artifacts("windows", root=self.root)
+        prep.verify_staged_artifacts("windows", root=self.root, version="0.4.3", require_signature=False)
         # Tampered checksum or unverified required report must fail verification.
         report["required"] = True
         (staging / prep.SIGNATURE_REPORT_NAME).write_text(json.dumps(report), encoding="utf-8")
         with self.assertRaisesRegex(SystemExit, "unverified"):
-            prep.verify_staged_artifacts("windows", root=self.root)
+            prep.verify_staged_artifacts("windows", root=self.root, version="0.4.3", require_signature=True)
         (staging / "Multi.Search_0.4.3_x64-setup.exe").write_bytes(b"tampered")
         with self.assertRaisesRegex(SystemExit, "checksum mismatch"):
-            prep.verify_staged_artifacts("windows", root=self.root)
+            prep.verify_staged_artifacts("windows", root=self.root, version="0.4.3", require_signature=True)
 
     def test_publish_verifies_all_targets_before_calling_gh(self):
         self._create_windows_outputs()
@@ -545,20 +550,39 @@ class ReleaseArtifactContractTests(unittest.TestCase):
         )
         # Missing Linux staged artifact must block all uploads.
         gh_calls: list[list[str]] = []
-        gh_runner = lambda cmd, **kw: (gh_calls.append(list(cmd)), subprocess.CompletedProcess(cmd, 0, "", ""))[1]
+        uploaded: dict[str, str] = {}
+
+        def gh_runner(cmd, **kw):
+            gh_calls.append(list(cmd))
+            if cmd[:3] == ["gh", "release", "view"]:
+                payload = {
+                    "tagName": cmd[3],
+                    "isDraft": True,
+                    "assets": [{"name": name, "digest": digest} for name, digest in uploaded.items()],
+                }
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+            if cmd[:3] == ["gh", "release", "upload"]:
+                for item in cmd[4:]:
+                    path = Path(item)
+                    uploaded[path.name] = f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
         with self.assertRaisesRegex(SystemExit, "missing checksum file"):
-            prep.publish_release("0.4.3", root=self.root, runner=gh_runner)
+            prep.publish_release("0.4.3", root=self.root, require_windows_signature=True, runner=gh_runner)
         self.assertEqual(gh_calls, [])
 
         prep.stage_release_artifacts("linux", "0.4.3", root=self.root)
-        prep.publish_release("0.4.3", root=self.root, runner=gh_runner)
-        self.assertEqual(len(gh_calls), 4)
-        self.assertEqual([cmd[:4] for cmd in gh_calls[:3]], [
+        prep.publish_release("0.4.3", root=self.root, require_windows_signature=True, runner=gh_runner)
+        upload_calls = [cmd for cmd in gh_calls if cmd[:3] == ["gh", "release", "upload"]]
+        edit_calls = [cmd for cmd in gh_calls if cmd[:3] == ["gh", "release", "edit"]]
+        self.assertEqual([cmd[:4] for cmd in upload_calls], [
             ["gh", "release", "upload", "v0.4.3"],
             ["gh", "release", "upload", "v0.4.3"],
             ["gh", "release", "upload", "v0.4.3"],
         ])
-        self.assertEqual(gh_calls[3], ["gh", "release", "edit", "v0.4.3", "--draft=false"])
+        for cmd in upload_calls:
+            self.assertNotIn("--clobber", cmd)
+        self.assertEqual(edit_calls, [["gh", "release", "edit", "v0.4.3", "--draft=false"]])
 
 
 if __name__ == "__main__":
