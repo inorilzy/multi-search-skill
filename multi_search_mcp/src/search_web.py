@@ -8,6 +8,7 @@ from .scrape.fetch import run_fetch_source
 from .scrape.stage import run_ranked_fetch_stage
 from .search.candidate import SEARCH_RESULT_LIMIT
 from .search.candidates import run_search_candidates, search_outcome
+from .search.error_redaction import reraise_scrubbed, scrub_error_text, scrub_search_response_errors
 from .state import runtime
 from .state.keys import credential_entries
 from .state.state_store import StateStore
@@ -17,44 +18,6 @@ from .support.format import body_preview_start
 from .support.models import normalize_scrape_result
 from .support.requests import FetchSourceRequest, SearchWebRequest
 from .support.secrets import scrub_secrets
-
-
-def _scrub_error_text(value: str, secrets) -> str:
-    return scrub_secrets(value, secrets, limit=max(len(value), 2000))
-
-
-def _reraise_scrubbed(exc: Exception, secrets) -> None:
-    original = str(exc)
-    scrubbed = _scrub_error_text(original, secrets)
-    if scrubbed != original:
-        try:
-            raise type(exc)(scrubbed) from None
-        except TypeError:
-            raise RuntimeError(scrubbed) from None
-    raise
-
-
-def _scrub_error_rows(rows, secrets) -> None:
-    for row in rows or ():
-        if isinstance(row, dict) and isinstance(row.get("error"), str):
-            original = row["error"]
-            scrubbed = _scrub_error_text(original, secrets)
-            if scrubbed != original:
-                row["error"] = scrubbed
-
-
-def _scrub_search_response_errors(response: dict, secrets) -> None:
-    _scrub_error_rows(response.get("errors"), secrets)
-    for status_row in response.get("provider_status") or ():
-        if isinstance(status_row, dict):
-            _scrub_error_rows(status_row.get("errors"), secrets)
-    diagnostics = response.get("diagnostics")
-    if isinstance(diagnostics, dict):
-        if diagnostics.get("provider_failures") is not response.get("errors"):
-            _scrub_error_rows(diagnostics.get("provider_failures"), secrets)
-        for query_failure in diagnostics.get("query_failures") or ():
-            if isinstance(query_failure, dict):
-                _scrub_error_rows(query_failure.get("errors"), secrets)
 
 
 def run_search_web(
@@ -109,8 +72,8 @@ def run_search_web(
             reranker=reranker, plan=plan,
         )
     except Exception as exc:
-        _reraise_scrubbed(exc, runtime_secrets)
-    _scrub_search_response_errors(response, runtime_secrets)
+        reraise_scrubbed(exc, runtime_secrets)
+    scrub_search_response_errors(response, runtime_secrets)
     if request.no_fetch:
         # Candidate-only mode: the response keeps the ranked hits and provider
         # status, but no body is fetched and no body cache entry is written, so
@@ -167,7 +130,7 @@ def run_search_web(
     for hit, body_result in zip(response["results"], fetched["results"]):
         body_error = body_result.get("error")
         if isinstance(body_error, str) and body_error:
-            body_error = _scrub_error_text(body_error, runtime_secrets)
+            body_error = scrub_error_text(body_error, runtime_secrets)
         page = normalize_scrape_result({
             "title": hit["title"], "markdown": body_result.get("body"),
             "length": body_result.get("content_length"),
