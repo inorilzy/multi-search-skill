@@ -272,15 +272,37 @@ def login(
     return payload
 
 
-def logout(provider_id: str, credential: str | None = None, *, http=None) -> dict:
+def logout(provider_id: str, credential: str | None = None, *, method: str | None = None, http=None) -> dict:
     """Delete one credential entry; OAuth-only accounts are revoked first."""
     plugin = _plugin(provider_id)
-    entry = _resolve_credential(plugin, credential)
-    oauth_entries = {method.credential for method in plugin.auth_methods if method.type == "oauth"}
-    api_entries = {method.credential for method in plugin.auth_methods if method.type == "api"}
+    dashboard = None
+    if plugin.id in {"brave", "exa"}:
+        dashboard = next(item.credential for item in plugin.auth_methods if item.type == "web")
+    if method == "api":
+        entry = _resolve_api_credential(plugin, credential)
+    elif method == "chrome":
+        if not dashboard or (credential is not None and credential.strip() != dashboard):
+            raise LoginError(f"provider {plugin.id} does not support dashboard logout for this credential")
+        entry = dashboard
+    elif method is None:
+        entry = _resolve_credential(plugin, credential)
+    else:
+        raise LoginError(f"unsupported logout method: {method}")
+
+    # Never fall back to the independent Exa management key on repeated logout.
+    if entry == dashboard and method != "api":
+        record = oauth_store.get_entry(entry)
+        removed = record is not None and oauth_store.delete_entry(entry, expected=record)
+        return {"provider": plugin.id, "credential": entry, "method": "chrome", "removed": removed}
+
+    oauth_entries = {item.credential for item in plugin.auth_methods if item.type == "oauth"}
+    api_entries = {item.credential for item in plugin.auth_methods if item.type == "api"}
     if entry in oauth_entries and entry not in api_entries:
         result = oauth.parallel_logout(entry, http=http)
         return {"provider": plugin.id, "credential": entry, **result}
+    result = {"provider": plugin.id, "credential": entry}
+    if method == "api":
+        result["method"] = method
     path = default_keys_file()
     with credential_lock(path, KeysError):
         data = _read_keys_for_write(path)
@@ -291,11 +313,10 @@ def logout(provider_id: str, credential: str | None = None, *, http=None) -> dic
             twitter_session_path().unlink(missing_ok=True)
         if entry not in data:
             return {
-                "provider": plugin.id,
-                "credential": entry,
+                **result,
                 "removed": False,
                 "message": "未找到该凭据条目。",
             }
         del data[entry]
         write_keys_file_atomic(path, data)
-    return {"provider": plugin.id, "credential": entry, "removed": True}
+    return {**result, "removed": True}

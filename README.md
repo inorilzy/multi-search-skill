@@ -325,7 +325,9 @@ python -m multi_search_mcp.src.state.mark_exhausted <jina-key>
 - `--method api`（默认）：从 stdin 读取一行 Key，终端下不回显；写入 `~/.multi-search/keys.json` 的对应条目，保留其他条目，已有相同 Key 不重复追加。插件支持余额时会立即查一次并输出（只用于确认，失败不回滚已保存的 Key）。Exa 的余额管理 Key 用 `--credential exa_admin` 保存，环境变量 `EXA_SERVICE_KEY` 优先。`--account <id>`（仅 api）在写入后把该 Key 挂到指定账号，缺省进默认账号。
 - `--method oauth`：逐行输出事件，默认 text；`--format jsonl` 输出 `open_url` / `waiting` / `complete` / `error` 对象。`--no-browser` 只输出 URL，不打开浏览器。Firecrawl 用 PKCE 浏览器授权，换到的 API Key 写入 `keys.json` 的 `firecrawl` 条目；Parallel 用 RFC 8628 设备码，得到只用于查余额的 Account API 令牌，写入 `~/.multi-search/oauth.json` 的 `parallel_account` 条目。默认超时 300 秒。
 - `--method chrome`：仅用于 Brave / Exa 的控制台会话。连接已授权的 Chrome，在其中打开固定服务商页面并取得该站点会话；验证额度接口成功后保存，逐行输出 `waiting` / `complete` / `error`。默认超时 300 秒，可取消；不申请或创建搜索 Key。`--no-browser` 不再调用系统打开链接的命令，登录标签页仍由已授权的 Chrome 连接创建。
-- `multi-search logout <provider> [--credential <entry>]`：删除对应 API / OAuth 凭据条目。Parallel 的 `parallel_account` 会先调用 revoke 再删除；条目不存在时输出 `removed: false`，不视为错误。
+- `multi-search logout <provider> [--credential <entry>] [--method api|chrome]` 每次只删除选定存储中的一个条目。Parallel 的 `parallel_account` 会先调用 revoke 再删除。目标不存在时返回 `removed: false`，不视为错误。
+  - `logout brave` 和 `logout exa` 默认删除对应的搜索 Key 条目。加 `--method chrome` 只清除本机控制台会话，保留所有 API Key，不会退出浏览器或修改环境变量。
+  - 指定 `--credential brave_dashboard` 或 `--credential exa_admin` 时默认只清除 Web 会话。即使只存有管理 Key 或重复退出，也不会回退删除 Key。删除 Exa 管理 Key 需指定 `--credential exa_admin --method api`，Web 会话保留。结果中的 `method` 标明选定的 `chrome` 或 `api`，`removed` 仅表示该存储中的删除结果。
 
 ```powershell
 uv run --locked multi-search balance --format text
@@ -335,13 +337,15 @@ uv run --locked multi-search login tavily --method api --account acc_3f1a
 uv run --locked multi-search login exa --credential exa_admin --method api
 uv run --locked multi-search login firecrawl --method oauth --no-browser --format jsonl
 uv run --locked multi-search login parallel --method oauth
+uv run --locked multi-search logout brave --method chrome
 uv run --locked multi-search logout exa --credential exa_admin
+uv run --locked multi-search logout exa --credential exa_admin --method api
 ```
 
 凭据与缓存位置：
 
 - `~/.multi-search/keys.json`：所有搜索 Key、Exa `exa_admin` 管理 Key 与 Firecrawl OAuth 换到的 API Key；明文 JSON，Unix 上 0600，原子替换、只改动目标条目。
-- `~/.multi-search/oauth.json`：Parallel `parallel_account` 的 access/refresh token 与过期时间；Unix 上 0600，原子写、只改自己的条目。access token 过期时自动用 refresh token 刷新并保存轮换后的新令牌；文件损坏时不会被覆盖。
+- `~/.multi-search/oauth.json` 保存 Brave `brave_dashboard`、Exa `exa_admin` 的 Web 会话，以及 Parallel `parallel_account` 的 access/refresh token 与过期时间。Unix 上 0600，原子写、只改自己的条目。Parallel 的 access token 过期时自动用 refresh token 刷新并保存轮换后的新令牌，文件损坏时不会被覆盖。
 - `~/.multi-search/balance-cache.json`：成功余额报告缓存（0600）；`~/.multi-search/quota-records.json`：Brave / Stack Exchange 的被动配额记录。
 
 ## 架构和术语
@@ -449,7 +453,7 @@ search_web({ "query": "rust async runtime", "sources": ["brave", "exa"] })
 search_web({ "query": "python", "sources": ["sov2ex"] })
 ```
 
-CLI 使用相同 Core：`multi-search search [选项] -- '<query>'`（选项写在前、查询写在 `--` 之后，避免以 `-` 开头的查询被当作选项）、`multi-search fetch <source_id> --full-content`、`multi-search read <source_id>`；`--format json|human|markdown`，默认稳定 JSON。另有 `sources`（源/路由/别名/env 目录，`--key-status` / `--scraper-stats` 可附带状态）、`doctor`、`keys status`、`keys reset`，站点抓取记忆的 `site stats [site]`、`site set-preference <site> <scraper> [--priority N] [--note TEXT]`、`site reset [site]`，列出当前路由的 `routes`，查看服务商余额的 `balance [--provider ID]... [--format json|text] [--refresh]`，按账号管理凭据的 `accounts list|add|rename|remove|move-key`，以及登录/退出服务商的 `login <provider> [--method api] [--credential ENTRY] [--account ID]`、`logout <provider> [--credential ENTRY]`（api 方式从 stdin 读取 Key，不经过 argv；Exa 管理 Key 用 `--credential exa_admin`，`--account` 把新 Key 挂到指定账号），查看 X 会话状态的 `session status twitter [--verify] [--format json|text]`；`logs serve` 在本机网页里查看每次搜索的详细记录，`logs list` 列出记录。`search --no-fetch` 只返回融合排序的候选，不抓正文、不写正文缓存；`--no-state` 跳过 SQLite key 轮换、正文缓存与站点记忆。`search --rerank [--rerank-base-url URL] [--rerank-model MODEL]` 对本次请求启用模型重排（ranking 覆盖，默认仍纯 RRF；未给的端点取配置里的值），用法与回退语义见「配置和参数 → 可选模型重排」。
+CLI 使用相同 Core：`multi-search search [选项] -- '<query>'`（选项写在前、查询写在 `--` 之后，避免以 `-` 开头的查询被当作选项）、`multi-search fetch <source_id> --full-content`、`multi-search read <source_id>`；`--format json|human|markdown`，默认稳定 JSON。另有 `sources`（源/路由/别名/env 目录，`--key-status` / `--scraper-stats` 可附带状态）、`doctor`、`keys status`、`keys reset`，站点抓取记忆的 `site stats [site]`、`site set-preference <site> <scraper> [--priority N] [--note TEXT]`、`site reset [site]`，列出当前路由的 `routes`，查看服务商余额的 `balance [--provider ID]... [--format json|text] [--refresh]`，按账号管理凭据的 `accounts list|add|rename|remove|move-key`，以及登录/退出服务商的 `login <provider> [--method api] [--credential ENTRY] [--account ID]`、`logout <provider> [--credential ENTRY] [--method api|chrome]`（api 登录从 stdin 读取 Key，不经过 argv，`--account` 把新 Key 挂到指定账号。Exa 管理 Key 登录和删除均可用 `--credential exa_admin --method api`），查看 X 会话状态的 `session status twitter [--verify] [--format json|text]`；`logs serve` 在本机网页里查看每次搜索的详细记录，`logs list` 列出记录。`search --no-fetch` 只返回融合排序的候选，不抓正文、不写正文缓存；`--no-state` 跳过 SQLite key 轮换、正文缓存与站点记忆。`search --rerank [--rerank-base-url URL] [--rerank-model MODEL]` 对本次请求启用模型重排（ranking 覆盖，默认仍纯 RRF；未给的端点取配置里的值），用法与回退语义见「配置和参数 → 可选模型重排」。
 
 ## 配置和参数
 
@@ -611,5 +615,4 @@ Twitter/X 需要 `xkit-py==3.0.1`（随项目自动安装）和含 `auth_token` 
 ## License
 
 [MIT](LICENSE)
-
 
