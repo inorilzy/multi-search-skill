@@ -228,6 +228,22 @@ def _result_is_rate_limited(result: dict) -> bool:
     return bool(result.get("rate_limited")) or result.get("kind") == _ERROR_KIND_RATE_LIMIT
 
 
+_LOCAL_SKIP_KEY = "_local_skip"
+
+
+def _local_skip_result(target: str, error: str, **extra: Any) -> dict:
+    """Error diagnostic for a backend skipped locally before any network request."""
+    return {"url": target, "error": error, _LOCAL_SKIP_KEY: True, **extra}
+
+
+def _is_local_skip(result: Any) -> bool:
+    return isinstance(result, dict) and bool(result.get(_LOCAL_SKIP_KEY))
+
+
+def _without_local_skip(result: dict) -> dict:
+    return {key: value for key, value in result.items() if key != _LOCAL_SKIP_KEY}
+
+
 def _record_key_result(
     provider: str, candidate: KeyCandidate, result: dict, key_manager,
     *, started_at: datetime | None = None,
@@ -260,6 +276,7 @@ def _scrape_with_key_candidates(
     retrying the head of one snapshot.
     """
     last: dict | None = None
+    issued = False
     remaining = list(candidates)
     while remaining:
         if deadline is not None and time.monotonic() >= deadline:
@@ -282,6 +299,9 @@ def _scrape_with_key_candidates(
         result = call(candidate.key)
         if not isinstance(result, dict):
             return result
+        if _is_local_skip(result):
+            return _without_local_skip(result) if issued else result
+        issued = True
         debug_log.event(
             "scrape_key_attempt", backend=provider, key_id=candidate.key_id,
             elapsed_ms=debug_log.elapsed_ms(attempt_started),
@@ -394,15 +414,15 @@ def validate_delegated_url(url: str, *, deadline: float | None = None) -> str:
 def _scrape_jina_anon(target: str, ctx: ScrapeContext, policy: dict) -> dict | None:
     call_timeout = ctx.attempt_timeout()
     if call_timeout <= 0:
-        return {"url": target, "error": "scrape deadline exceeded"}
+        return _local_skip_result(target, "scrape deadline exceeded")
     if _jina_anonymous_cooling_down():
-        return {
-            "url": target,
-            "error": "Jina: anonymous rate limit cooldown active",
-            "rate_limited": True,
-            "kind": _ERROR_KIND_RATE_LIMIT,
-            "origin": "provider",
-        }
+        return _local_skip_result(
+            target,
+            "Jina: anonymous rate limit cooldown active",
+            rate_limited=True,
+            kind=_ERROR_KIND_RATE_LIMIT,
+            origin="provider",
+        )
     # scrape_url_jina records an anonymous rate limit itself; record it in
     # exactly one place so a cooldown is never applied twice.
     attempt_started = time.monotonic()
@@ -419,7 +439,7 @@ def _scrape_jina_key(target: str, ctx: ScrapeContext, policy: dict) -> dict | No
     def _call_one(key: str) -> dict:
         call_timeout = ctx.attempt_timeout()
         if call_timeout <= 0:
-            return {"url": target, "error": "scrape deadline exceeded"}
+            return _local_skip_result(target, "scrape deadline exceeded")
         return scrape_url_jina(
             target, key, timeout=call_timeout, skip_anonymous=True, **policy["jina"],
         )
@@ -436,7 +456,7 @@ def _scrape_tavily(target: str, ctx: ScrapeContext, policy: dict) -> dict | None
     def _call_one(key: str) -> dict:
         call_timeout = ctx.attempt_timeout()
         if call_timeout <= 0:
-            return {"url": target, "error": "scrape deadline exceeded"}
+            return _local_skip_result(target, "scrape deadline exceeded")
         options = policy["tavily"]
         # Tavily may retry inside one call; the cap covers the whole attempt.
         attempt_deadline = time.monotonic() + call_timeout
@@ -458,7 +478,7 @@ def _scrape_exa(target: str, ctx: ScrapeContext, policy: dict) -> dict | None:
     def _call_one(key: str) -> dict:
         call_timeout = ctx.attempt_timeout()
         if call_timeout <= 0:
-            return {"url": target, "error": "scrape deadline exceeded"}
+            return _local_skip_result(target, "scrape deadline exceeded")
         return scrape_url_exa(
             target, key, timeout=call_timeout, max_chars=ctx.scrape_chars,
         )
@@ -473,7 +493,7 @@ def _firecrawl_call(target: str, ctx: ScrapeContext) -> Callable[[str], dict]:
     def _call_one(key: str) -> dict:
         call_timeout = ctx.attempt_timeout()
         if call_timeout <= 0:
-            return {"url": target, "error": "scrape deadline exceeded"}
+            return _local_skip_result(target, "scrape deadline exceeded")
         return scrape_url_firecrawl(target, key, timeout=call_timeout)
 
     return _call_one
@@ -485,7 +505,7 @@ def _scrape_firecrawl_key(target: str, ctx: ScrapeContext, policy: dict) -> dict
     # the chain's later anonymous channel cannot hide a quota problem.
     if not candidates:
         if ctx.firecrawl_keys_configured:
-            return {"url": target, "error": "Firecrawl: all configured keys are unavailable"}
+            return _local_skip_result(target, "Firecrawl: all configured keys are unavailable")
         return None
     result = _scrape_with_key_candidates(
         "firecrawl", candidates, _firecrawl_call(target, ctx),
@@ -493,8 +513,8 @@ def _scrape_firecrawl_key(target: str, ctx: ScrapeContext, policy: dict) -> dict
     )
     if result is None:
         if ctx.remaining_timeout() <= 0:
-            return {"url": target, "error": "scrape deadline exceeded"}
-        return {"url": target, "error": "Firecrawl: all configured keys are unavailable"}
+            return _local_skip_result(target, "scrape deadline exceeded")
+        return _local_skip_result(target, "Firecrawl: all configured keys are unavailable")
     return result
 
 
@@ -556,15 +576,15 @@ def _scrape_jina(target: str, ctx: ScrapeContext, policy: dict) -> dict | None:
     def _scrape_anonymous() -> dict:
         call_timeout = ctx.attempt_timeout()
         if call_timeout <= 0:
-            return {"url": target, "error": "scrape deadline exceeded"}
+            return _local_skip_result(target, "scrape deadline exceeded")
         if _jina_anonymous_cooling_down():
-            return {
-                "url": target,
-                "error": "Jina: anonymous rate limit cooldown active",
-                "rate_limited": True,
-                "kind": _ERROR_KIND_RATE_LIMIT,
-                "origin": "provider",
-            }
+            return _local_skip_result(
+                target,
+                "Jina: anonymous rate limit cooldown active",
+                rate_limited=True,
+                kind=_ERROR_KIND_RATE_LIMIT,
+                origin="provider",
+            )
         # scrape_url_jina records an anonymous rate limit itself; record it in
         # exactly one place so a cooldown is never applied twice.
         attempt_started = time.monotonic()
@@ -581,7 +601,7 @@ def _scrape_jina(target: str, ctx: ScrapeContext, policy: dict) -> dict | None:
     def _scrape_keyed(key: str) -> dict:
         call_timeout = ctx.attempt_timeout()
         if call_timeout <= 0:
-            return {"url": target, "error": "scrape deadline exceeded"}
+            return _local_skip_result(target, "scrape deadline exceeded")
         return scrape_url_jina(
             target, key, timeout=call_timeout,
             skip_anonymous=True, **policy["jina"],
@@ -604,7 +624,11 @@ def _scrape_jina(target: str, ctx: ScrapeContext, policy: dict) -> dict | None:
     if not _jina_anonymous_needs_keyed_retry(anon):
         return anon
     keyed = keyed_pool()
-    return keyed if keyed is not None else anon
+    if keyed is None:
+        return anon
+    if not _is_local_skip(anon) and _is_local_skip(keyed):
+        return _without_local_skip(keyed)
+    return keyed
 
 
 def _scrape_firecrawl(target: str, ctx: ScrapeContext, policy: dict) -> dict | None:
@@ -613,22 +637,22 @@ def _scrape_firecrawl(target: str, ctx: ScrapeContext, policy: dict) -> dict | N
     def _call_one(key: str) -> dict:
         call_timeout = ctx.attempt_timeout()
         if call_timeout <= 0:
-            return {"url": target, "error": "scrape deadline exceeded"}
+            return _local_skip_result(target, "scrape deadline exceeded")
         return scrape_url_firecrawl(target, key, timeout=call_timeout)
 
     # Firecrawl supports keyless scraping, but only when no key is configured.
     # A configured pool whose keys are all unusable is a real error, not a
     # reason to silently spend the anonymous channel instead.
     if not candidates and ctx.firecrawl_keys_configured:
-        return {"url": target, "error": "Firecrawl: all configured keys are unavailable"}
+        return _local_skip_result(target, "Firecrawl: all configured keys are unavailable")
     result = _scrape_with_optional_key_pool(
         "firecrawl", candidates, _call_one,
         deadline=ctx.deadline, key_manager=ctx.key_manager,
     )
     if result is None and ctx.firecrawl_keys_configured:
         if ctx.remaining_timeout() <= 0:
-            return {"url": target, "error": "scrape deadline exceeded"}
-        return {"url": target, "error": "Firecrawl: all configured keys are unavailable"}
+            return _local_skip_result(target, "scrape deadline exceeded")
+        return _local_skip_result(target, "Firecrawl: all configured keys are unavailable")
     return result
 
 
@@ -790,11 +814,12 @@ def _scrape_with_context(url: str, ctx: ScrapeContext) -> dict:
                 elapsed_ms=debug_log.elapsed_ms(started),
             )
             continue
+        local_skip = _is_local_skip(result)
         result = normalize_scrape_result(result, url=safe_url, via=backend_provider(backend))
         elapsed_ms = int((time.monotonic() - started) * 1000)
         last = result
         blocked = policy["blocked"]
-        if blocked and blocked(result.get("markdown") or ""):
+        if not local_skip and blocked and blocked(result.get("markdown") or ""):
             last = normalize_scrape_result({
                 "error": f"{backend}: {policy['name'].title()} blocked content fetch",
             }, url=safe_url, via=backend_provider(backend))
@@ -811,7 +836,12 @@ def _scrape_with_context(url: str, ctx: ScrapeContext) -> dict:
                     elapsed_ms=elapsed_ms,
                 ))
             continue
-        _log_attempt(safe_url, backend, started, result, key_manager=ctx.key_manager)
+        _log_attempt(
+            safe_url, backend, started, result,
+            status="skipped" if local_skip else None,
+            key_manager=ctx.key_manager,
+            record_usage=not local_skip,
+        )
         if "error" not in result:
             result["url"] = safe_url
             if ctx.site_memory is not None:
@@ -838,7 +868,7 @@ def _scrape_with_context(url: str, ctx: ScrapeContext) -> dict:
 
 def _log_attempt(
     url: str, backend: str, started: float, result: dict, status: str | None = None,
-    *, key_manager=None,
+    *, key_manager=None, record_usage: bool = True,
 ) -> None:
     body = result.get("markdown") or ""
     debug_log.event(
@@ -850,5 +880,5 @@ def _log_attempt(
         truncated=result.get("truncated"),
         body_preview=debug_log.clip(body, 300) if body else None,
     )
-    if getattr(key_manager, "store", None) is not None:
+    if record_usage and getattr(key_manager, "store", None) is not None:
         record_call(get_plugin(backend_provider(backend)).id, "scrape", failed=bool(result.get("error")))

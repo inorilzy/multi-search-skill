@@ -140,18 +140,31 @@ class SiteScraperMemory:
 
         def rank(scraper: str) -> tuple:
             # Pins and cooldowns recorded before the chain was split into
-            # channels are keyed by the provider name and still apply.
-            row = by_scraper.get(scraper) or by_scraper.get(backend_provider(scraper))
+            # channels are keyed by the provider name and still apply. Resolve
+            # pin/priority and cooldown separately so an ordinary channel
+            # history row cannot shadow a legacy provider pin or cooldown, while
+            # an explicit channel pin overrides the provider pin's priority.
+            channel_row = by_scraper.get(scraper)
+            provider = backend_provider(scraper)
+            provider_row = by_scraper.get(provider) if provider != scraper else None
             original_index = original.index(scraper)
             # The user-configured chain is the baseline order. Site memory only
             # lifts manual pins and demotes cooling backends; success/failure
             # counts still accumulate but never reorder the chain.
-            if row and row.get("manually_pinned"):
-                manual_priority = row.get("manual_priority")
+            pin_row = (
+                channel_row
+                if channel_row and channel_row.get("manually_pinned")
+                else provider_row
+                if provider_row and provider_row.get("manually_pinned")
+                else None
+            )
+            if pin_row is not None:
+                manual_priority = pin_row.get("manual_priority")
                 priority = int(manual_priority) if manual_priority is not None else 0
                 return (0, priority, original_index)
-            cooling = bool(
+            cooling = any(
                 row and (cooldown := _parse_iso(row.get("cooldown_until"))) and cooldown > now
+                for row in (channel_row, provider_row)
             )
             return (2 if cooling else 1, original_index)
 
